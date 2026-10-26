@@ -4,6 +4,7 @@
  */
 
 #include "cam_sync_dma_fence.h"
+#include <linux/version.h>
 #include "cam_sync_util.h"
 
 extern unsigned long cam_sync_monitor_mask;
@@ -56,8 +57,10 @@ void __cam_dma_fence_free(struct dma_fence *fence)
 	CAM_DBG(CAM_DMA_FENCE,
 		"Free memory for dma fence context: %llu seqno: %llu",
 		fence->context, fence->seqno);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
 	kfree(fence->lock);
-	kfree(fence);
+#endif
+	dma_fence_free(fence);
 }
 
 static struct dma_fence_ops cam_sync_dma_fence_ops = {
@@ -300,6 +303,9 @@ static struct dma_fence *cam_dma_fence_get_fence_from_sync_file(
 {
 	uint32_t idx;
 	struct dma_fence *dma_fence = NULL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+	char name[CAM_DMA_FENCE_NAME_LEN];
+#endif
 
 	dma_fence = sync_file_get_fence(fd);
 	if (IS_ERR_OR_NULL(dma_fence)) {
@@ -312,8 +318,15 @@ static struct dma_fence *cam_dma_fence_get_fence_from_sync_file(
 		goto end;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+	rcu_read_lock();
+	strscpy(name, dma_fence_driver_name(dma_fence), sizeof(name));
+	rcu_read_unlock();
+	__cam_dma_fence_init_row(name, dma_fence, fd, idx, true);
+#else
 	__cam_dma_fence_init_row(dma_fence->ops->get_driver_name(dma_fence),
 		dma_fence, fd, idx, true);
+#endif
 	*dma_fence_row_idx = idx;
 	CAM_DBG(CAM_DMA_FENCE,
 		"External dma fence with fd: %d seqno: %llu ref_cnt: %u updated in tbl",
@@ -457,7 +470,11 @@ static int __cam_dma_fence_signal_fence(
 	int rc;
 	bool fence_signaled = false;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+	spin_lock_bh(&dma_fence->inline_lock);
+#else
 	spin_lock_bh(dma_fence->lock);
+#endif
 	fence_signaled = dma_fence_is_signaled_locked(dma_fence);
 	if (fence_signaled) {
 		rc = -EPERM;
@@ -470,10 +487,19 @@ static int __cam_dma_fence_signal_fence(
 	if (status)
 		dma_fence_set_error(dma_fence, status);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+	dma_fence_signal_locked(dma_fence);
+	rc = 0;
+#else
 	rc = dma_fence_signal_locked(dma_fence);
+#endif
 
 end:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+	spin_unlock_bh(&dma_fence->inline_lock);
+#else
 	spin_unlock_bh(dma_fence->lock);
+#endif
 	return rc;
 }
 
@@ -574,24 +600,34 @@ static int __cam_dma_fence_get_fd(int32_t *row_idx,
 	int fd = -1;
 	uint32_t idx;
 	struct dma_fence *dma_fence = NULL;
-	spinlock_t       *dma_fence_lock = NULL;
 	struct sync_file *sync_file = NULL;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
+	spinlock_t       *dma_fence_lock = NULL;
+#endif
 
 	if (__cam_dma_fence_find_free_idx(&idx))
 		goto end;
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
 	dma_fence_lock = kzalloc(sizeof(spinlock_t), GFP_KERNEL);
 	if (!dma_fence_lock)
 		goto free_idx;
+#endif
 
 	dma_fence = kzalloc(sizeof(struct dma_fence), GFP_KERNEL);
 	if (!dma_fence) {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
 		kfree(dma_fence_lock);
+#endif
 		goto free_idx;
 	}
 
-	spin_lock_init(dma_fence_lock);
-	dma_fence_init(dma_fence, &cam_sync_dma_fence_ops, dma_fence_lock,
+	dma_fence_init(dma_fence, &cam_sync_dma_fence_ops,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
+		dma_fence_lock,
+#else
+		NULL,
+#endif
 		g_cam_dma_fence_dev->dma_fence_context,
 		atomic64_inc_return(&g_cam_dma_fence_seq_no));
 	fd = get_unused_fd_flags(O_CLOEXEC);
