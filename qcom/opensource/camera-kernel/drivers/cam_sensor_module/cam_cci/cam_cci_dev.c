@@ -5,6 +5,7 @@
  */
 
 #include "cam_cci_dev.h"
+#include "cam_compat.h"
 #include "cam_req_mgr_dev.h"
 #include "cam_cci_soc.h"
 #include "cam_cci_core.h"
@@ -833,10 +834,9 @@ static int cam_cci_platform_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_cci_device_remove(struct platform_device *pdev)
+static void cam_cci_device_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_cci_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_cci_dt_match[] = {
@@ -848,7 +848,7 @@ MODULE_DEVICE_TABLE(of, cam_cci_dt_match);
 
 struct platform_driver cci_driver = {
 	.probe = cam_cci_platform_probe,
-	.remove = cam_cci_device_remove,
+	CAM_PLATFORM_REMOVE(cam_cci_device_remove),
 	.driver = {
 		.name = CAMX_CCI_DEV_NAME,
 		.owner = THIS_MODULE,

@@ -9,6 +9,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/of_device.h>
 #include <linux/timer.h>
+#include "cam_compat.h"
 #include "cam_icp_v1_core.h"
 #include "cam_io_util.h"
 #include "cam_hw.h"
@@ -249,10 +250,9 @@ int cam_icp_v1_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_icp_v1_remove(struct platform_device *pdev)
+static void cam_icp_v1_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_icp_v1_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_icp_v1_dt_match[] = {
@@ -263,7 +263,7 @@ MODULE_DEVICE_TABLE(of, cam_icp_v1_dt_match);
 
 struct platform_driver cam_icp_v1_driver = {
 	.probe = cam_icp_v1_probe,
-	.remove = cam_icp_v1_remove,
+	CAM_PLATFORM_REMOVE(cam_icp_v1_remove),
 	.driver = {
 		.name = "cam-icp_v1",
 		.owner = THIS_MODULE,

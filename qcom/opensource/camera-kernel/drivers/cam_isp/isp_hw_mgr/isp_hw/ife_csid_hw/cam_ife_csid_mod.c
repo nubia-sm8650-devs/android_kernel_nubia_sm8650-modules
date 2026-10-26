@@ -5,6 +5,7 @@
  */
 
 #include <linux/module.h>
+#include "cam_compat.h"
 #include "cam_ife_csid_dev.h"
 #include "camera_main.h"
 #include "cam_ife_csid_common.h"
@@ -161,7 +162,7 @@ MODULE_DEVICE_TABLE(of, cam_ife_csid_dt_match);
 
 struct platform_driver cam_ife_csid_driver = {
 	.probe = cam_ife_csid_probe,
-	.remove = cam_ife_csid_remove,
+	CAM_PLATFORM_REMOVE(cam_ife_csid_remove),
 	.driver = {
 		.name = CAM_CSID_DRV_NAME,
 		.owner = THIS_MODULE,

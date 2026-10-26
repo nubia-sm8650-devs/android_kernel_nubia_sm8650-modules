@@ -14,6 +14,7 @@
 #include "camera_main.h"
 #include "cam_cpas_api.h"
 #include <dt-bindings/msm-camera.h>
+#include "cam_compat.h"
 
 static struct cam_hw_intf *cam_ife_csid_hw_list[CAM_IFE_CSID_HW_NUM_MAX] = {
 	0, 0, 0, 0};
@@ -161,10 +162,9 @@ int cam_ife_csid_probe(struct platform_device *pdev)
 	return rc;
 }
 
-int cam_ife_csid_remove(struct platform_device *pdev)
+void cam_ife_csid_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_ife_csid_component_ops);
-	return 0;
 }
 
 int cam_ife_csid_hw_init(struct cam_hw_intf **ife_csid_hw,

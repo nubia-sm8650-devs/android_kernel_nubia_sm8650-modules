@@ -22,15 +22,19 @@
 #include "cam_cpas_soc.h"
 #include "cam_cpastop_hw.h"
 #include "camera_main.h"
+#include "cam_compat.h"
 #include "cam_cpas_hw.h"
 
 #include <linux/soc/qcom/llcc-qcom.h>
 #include "cam_req_mgr_interface.h"
 
-#ifdef CONFIG_DYNAMIC_FD_PORT_CONFIG
+#if defined(CONFIG_DYNAMIC_FD_PORT_CONFIG) && \
+	!defined(CONFIG_CSF_2_5_SECURE_CAMERA)
 #include <linux/IClientEnv.h>
 #include <linux/ITrustedCameraDriver.h>
 #include <linux/CTrustedCameraDriver.h>
+#endif
+#ifdef CONFIG_DYNAMIC_FD_PORT_CONFIG
 #define CAM_CPAS_ERROR_NOT_ALLOWED 10
 #endif
 
@@ -1685,10 +1689,9 @@ static int cam_cpas_dev_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_cpas_dev_remove(struct platform_device *pdev)
+static void cam_cpas_dev_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_cpas_dev_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_cpas_dt_match[] = {
@@ -1698,7 +1701,7 @@ static const struct of_device_id cam_cpas_dt_match[] = {
 
 struct platform_driver cam_cpas_driver = {
 	.probe = cam_cpas_dev_probe,
-	.remove = cam_cpas_dev_remove,
+	CAM_PLATFORM_REMOVE(cam_cpas_dev_remove),
 	.driver = {
 		.name = CAM_CPAS_DEV_NAME,
 		.owner = THIS_MODULE,

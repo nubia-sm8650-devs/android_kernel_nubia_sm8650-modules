@@ -12,6 +12,7 @@
 #include <linux/kernel.h>
 
 #include <media/cam_req_mgr.h>
+#include "cam_compat.h"
 #include "cam_soc_util.h"
 #include "cam_smmu_api.h"
 #include "cam_cdm_intf_api.h"
@@ -2594,15 +2595,14 @@ int cam_hw_cdm_probe(struct platform_device *pdev)
 	return rc;
 }
 
-int cam_hw_cdm_remove(struct platform_device *pdev)
+void cam_hw_cdm_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_hw_cdm_component_ops);
-	return 0;
 }
 
 struct platform_driver cam_hw_cdm_driver = {
 	.probe = cam_hw_cdm_probe,
-	.remove = cam_hw_cdm_remove,
+	CAM_PLATFORM_REMOVE(cam_hw_cdm_remove),
 	.driver = {
 		.name = "msm_cam_cdm",
 		.owner = THIS_MODULE,

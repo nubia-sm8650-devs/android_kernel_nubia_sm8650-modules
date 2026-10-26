@@ -5,6 +5,8 @@
  */
 
 #include "cam_tpg_dev.h"
+#include "cam_compat.h"
+#include <linux/of_device.h>
 #include "cam_tpg_core.h"
 #include "camera_main.h"
 #include "tpg_hw/tpg_hw_v_1_0/tpg_hw_v_1_0_data.h"
@@ -380,10 +382,9 @@ static int32_t cam_tpg_platform_probe(struct platform_device *pdev)
 }
 
 
-static int32_t cam_tpg_device_remove(struct platform_device *pdev)
+static void cam_tpg_device_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_tpg_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_tpg_dt_match[] = {
@@ -414,7 +415,7 @@ MODULE_DEVICE_TABLE(of, cam_tpg_dt_match);
 
 struct platform_driver cam_tpg_driver = {
 	.probe = cam_tpg_platform_probe,
-	.remove = cam_tpg_device_remove,
+	CAM_PLATFORM_REMOVE(cam_tpg_device_remove),
 	.driver = {
 		.name = CAMX_TPG_DEV_NAME,
 		.owner = THIS_MODULE,

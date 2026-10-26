@@ -11,6 +11,7 @@
 #include <media/cam_sensor.h>
 #include "camera_main.h"
 #include <dt-bindings/msm-camera.h>
+#include "cam_compat.h"
 #include "cam_cpas_api.h"
 
 #define CSIPHY_DEBUGFS_NAME_MAX_SIZE 10
@@ -708,10 +709,9 @@ static int32_t cam_csiphy_platform_probe(struct platform_device *pdev)
 }
 
 
-static int32_t cam_csiphy_device_remove(struct platform_device *pdev)
+static void cam_csiphy_device_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_csiphy_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_csiphy_dt_match[] = {
@@ -723,7 +723,7 @@ MODULE_DEVICE_TABLE(of, cam_csiphy_dt_match);
 
 struct platform_driver csiphy_driver = {
 	.probe = cam_csiphy_platform_probe,
-	.remove = cam_csiphy_device_remove,
+	CAM_PLATFORM_REMOVE(cam_csiphy_device_remove),
 	.driver = {
 		.name = CAMX_CSIPHY_DEV_NAME,
 		.owner = THIS_MODULE,

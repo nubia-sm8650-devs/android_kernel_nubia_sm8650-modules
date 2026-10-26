@@ -9,6 +9,7 @@
 #include <linux/of_device.h>
 #include <linux/module.h>
 #include <dt-bindings/msm-camera.h>
+#include "cam_compat.h"
 #include "cam_sfe_dev.h"
 #include "cam_sfe_core.h"
 #include "cam_sfe_soc.h"
@@ -232,10 +233,9 @@ int cam_sfe_probe(struct platform_device *pdev)
 	return rc;
 }
 
-int cam_sfe_remove(struct platform_device *pdev)
+void cam_sfe_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_sfe_component_ops);
-	return 0;
 }
 
 int cam_sfe_hw_init(struct cam_isp_hw_intf_data **sfe_hw, uint32_t hw_idx)
@@ -276,7 +276,7 @@ MODULE_DEVICE_TABLE(of, cam_sfe_dt_match);
 
 struct platform_driver cam_sfe_driver = {
 	.probe = cam_sfe_probe,
-	.remove = cam_sfe_remove,
+	CAM_PLATFORM_REMOVE(cam_sfe_remove),
 	.driver = {
 		.name = "cam_sfe",
 		.owner = THIS_MODULE,

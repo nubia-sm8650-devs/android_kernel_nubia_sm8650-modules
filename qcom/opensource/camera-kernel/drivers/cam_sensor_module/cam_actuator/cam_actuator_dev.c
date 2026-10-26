@@ -306,14 +306,13 @@ const static struct component_ops cam_actuator_i2c_component_ops = {
 	.unbind = cam_actuator_i2c_component_unbind,
 };
 
-static int32_t cam_actuator_driver_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int32_t cam_actuator_driver_i2c_probe(struct i2c_client *client)
 {
 	int rc = 0;
 
-	if (client == NULL || id == NULL) {
-		CAM_ERR(CAM_ACTUATOR, "Invalid Args client: %pK id: %pK",
-			client, id);
+	if (client == NULL) {
+		CAM_ERR(CAM_ACTUATOR, "Invalid Args client: %pK",
+			client);
 		return -EINVAL;
 	}
 
@@ -489,11 +488,9 @@ const static struct component_ops cam_actuator_platform_component_ops = {
 	.unbind = cam_actuator_platform_component_unbind,
 };
 
-static int32_t cam_actuator_platform_remove(
-	struct platform_device *pdev)
+static void cam_actuator_platform_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_actuator_platform_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_actuator_driver_dt_match[] = {
@@ -524,7 +521,7 @@ struct platform_driver cam_actuator_platform_driver = {
 		.of_match_table = cam_actuator_driver_dt_match,
 		.suppress_bind_attrs = true,
 	},
-	.remove = cam_actuator_platform_remove,
+	CAM_PLATFORM_REMOVE(cam_actuator_platform_remove),
 };
 
 static const struct i2c_device_id i2c_id[] = {
@@ -540,7 +537,7 @@ MODULE_DEVICE_TABLE(of, cam_actuator_i2c_driver_dt_match);
 
 struct i2c_driver cam_actuator_i2c_driver = {
 	.id_table = i2c_id,
-	.probe  = cam_actuator_driver_i2c_probe,
+	CAM_I2C_PROBE(cam_actuator_driver_i2c_probe),
 	.remove = cam_actuator_driver_i2c_remove,
 	.driver = {
 		.of_match_table = cam_actuator_i2c_driver_dt_match,

@@ -13,6 +13,7 @@
 #include <linux/kernel.h>
 
 #include <media/cam_req_mgr.h>
+#include "cam_compat.h"
 #include "cam_isp_dev.h"
 #include "cam_hw_mgr_intf.h"
 #include "cam_isp_hw_mgr_intf.h"
@@ -316,10 +317,9 @@ const static struct component_ops cam_isp_dev_component_ops = {
 	.unbind = cam_isp_dev_component_unbind,
 };
 
-static int cam_isp_dev_remove(struct platform_device *pdev)
+static void cam_isp_dev_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_isp_dev_component_ops);
-	return 0;
 }
 
 static int cam_isp_dev_probe(struct platform_device *pdev)
@@ -336,7 +336,7 @@ static int cam_isp_dev_probe(struct platform_device *pdev)
 
 struct platform_driver isp_driver = {
 	.probe = cam_isp_dev_probe,
-	.remove = cam_isp_dev_remove,
+	CAM_PLATFORM_REMOVE(cam_isp_dev_remove),
 	.driver = {
 		.name = "cam_isp",
 		.owner = THIS_MODULE,

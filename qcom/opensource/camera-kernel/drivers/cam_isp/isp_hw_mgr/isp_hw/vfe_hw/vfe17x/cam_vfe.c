@@ -5,6 +5,7 @@
  */
 
 #include <linux/module.h>
+#include "cam_compat.h"
 #include "cam_vfe170.h"
 #include "cam_vfe170_150.h"
 #include "cam_vfe175.h"
@@ -133,7 +134,7 @@ MODULE_DEVICE_TABLE(of, cam_vfe_dt_match);
 
 struct platform_driver cam_vfe_driver = {
 	.probe = cam_vfe_probe,
-	.remove = cam_vfe_remove,
+	CAM_PLATFORM_REMOVE(cam_vfe_remove),
 	.driver = {
 		.name = "cam_vfe",
 		.owner = THIS_MODULE,

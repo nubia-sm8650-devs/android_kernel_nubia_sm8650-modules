@@ -133,6 +133,18 @@ int cam_i3c_driver_remove(struct i3c_device *client);
 
 long cam_dma_buf_set_name(struct dma_buf *dmabuf, const char *name);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+#define CAM_PLATFORM_REMOVE(name)	.remove = (name)
+#else
+#define CAM_PLATFORM_REMOVE(name)	.remove_new = (name)
+#endif
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+#define CAM_I2C_PROBE(name)	.probe = (name)
+#else
+#define CAM_I2C_PROBE(name)	.probe_new = (name)
+#endif
+
 #if KERNEL_VERSION(5, 18, 0) <= LINUX_VERSION_CODE
 void cam_eeprom_spi_driver_remove(struct spi_device *sdev);
 #else

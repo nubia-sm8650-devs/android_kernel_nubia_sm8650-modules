@@ -5,6 +5,7 @@
  */
 
 #include <linux/module.h>
+#include "cam_compat.h"
 #include "cam_flash_dev.h"
 #include "cam_flash_soc.h"
 #include "cam_flash_core.h"
@@ -578,10 +579,9 @@ const static struct component_ops cam_flash_component_ops = {
 	.unbind = cam_flash_component_unbind,
 };
 
-static int cam_flash_platform_remove(struct platform_device *pdev)
+static void cam_flash_platform_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_flash_component_ops);
-	return 0;
 }
 
 static int32_t cam_flash_platform_probe(struct platform_device *pdev)
@@ -751,14 +751,13 @@ const static struct component_ops cam_flash_i2c_component_ops = {
 	.unbind = cam_flash_i2c_component_unbind,
 };
 
-static int32_t cam_flash_i2c_driver_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int32_t cam_flash_i2c_driver_probe(struct i2c_client *client)
 {
 	int rc = 0;
 
-	if (client == NULL || id == NULL) {
-		CAM_ERR(CAM_FLASH, "Invalid Args client: %pK id: %pK",
-			client, id);
+	if (client == NULL) {
+		CAM_ERR(CAM_FLASH, "Invalid Args client: %pK",
+			client);
 		return -EINVAL;
 	}
 
@@ -795,7 +794,7 @@ MODULE_DEVICE_TABLE(of, cam_flash_dt_match);
 
 struct platform_driver cam_flash_platform_driver = {
 	.probe = cam_flash_platform_probe,
-	.remove = cam_flash_platform_remove,
+	CAM_PLATFORM_REMOVE(cam_flash_platform_remove),
 	.driver = {
 		.name = "CAM-FLASH-DRIVER",
 		.owner = THIS_MODULE,
@@ -817,7 +816,7 @@ static const struct i2c_device_id i2c_id[] = {
 
 struct i2c_driver cam_flash_i2c_driver = {
 	.id_table = i2c_id,
-	.probe  = cam_flash_i2c_driver_probe,
+	CAM_I2C_PROBE(cam_flash_i2c_driver_probe),
 	.remove = cam_flash_i2c_driver_remove,
 	.driver = {
 		.owner = THIS_MODULE,

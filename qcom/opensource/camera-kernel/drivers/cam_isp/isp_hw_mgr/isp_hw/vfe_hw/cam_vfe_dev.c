@@ -14,6 +14,7 @@
 #include "cam_vfe_soc.h"
 #include "cam_debug_util.h"
 #include <dt-bindings/msm-camera.h>
+#include "cam_compat.h"
 
 static  struct cam_isp_hw_intf_data cam_vfe_hw_list[CAM_VFE_HW_NUM_MAX];
 static uint32_t g_num_ife_hws, g_num_ife_lite_hws;
@@ -248,10 +249,9 @@ int cam_vfe_probe(struct platform_device *pdev)
 	return rc;
 }
 
-int cam_vfe_remove(struct platform_device *pdev)
+void cam_vfe_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_vfe_component_ops);
-	return 0;
 }
 
 int cam_vfe_hw_init(struct cam_isp_hw_intf_data **vfe_hw_intf,

@@ -353,14 +353,13 @@ const static struct component_ops cam_sensor_i2c_component_ops = {
 	.unbind = cam_sensor_i2c_component_unbind,
 };
 
-static int cam_sensor_i2c_driver_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int cam_sensor_i2c_driver_probe(struct i2c_client *client)
 {
 	int rc = 0;
 
-	if (client == NULL || id == NULL) {
-		CAM_ERR(CAM_SENSOR, "Invalid Args client: %pK id: %pK",
-			client, id);
+	if (client == NULL) {
+		CAM_ERR(CAM_SENSOR, "Invalid Args client: %pK",
+			client);
 		return -EINVAL;
 	}
 
@@ -560,10 +559,9 @@ const static struct component_ops cam_sensor_component_ops = {
 	.unbind = cam_sensor_component_unbind,
 };
 
-static int cam_sensor_platform_remove(struct platform_device *pdev)
+static void cam_sensor_platform_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_sensor_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_sensor_driver_dt_match[] = {
@@ -593,7 +591,7 @@ struct platform_driver cam_sensor_platform_driver = {
 		.of_match_table = cam_sensor_driver_dt_match,
 		.suppress_bind_attrs = true,
 	},
-	.remove = cam_sensor_platform_remove,
+	CAM_PLATFORM_REMOVE(cam_sensor_platform_remove),
 };
 
 static const struct of_device_id cam_sensor_i2c_driver_dt_match[] = {
@@ -609,7 +607,7 @@ static const struct i2c_device_id i2c_id[] = {
 
 struct i2c_driver cam_sensor_i2c_driver = {
 	.id_table = i2c_id,
-	.probe = cam_sensor_i2c_driver_probe,
+	CAM_I2C_PROBE(cam_sensor_i2c_driver_probe),
 	.remove = cam_sensor_i2c_driver_remove,
 	.driver = {
 		.name = SENSOR_DRIVER_I2C,

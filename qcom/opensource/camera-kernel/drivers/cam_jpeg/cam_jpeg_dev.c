@@ -9,6 +9,7 @@
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include "cam_compat.h"
 
 #include "cam_node.h"
 #include "cam_hw_mgr_intf.h"
@@ -246,10 +247,9 @@ const static struct component_ops cam_jpeg_dev_component_ops = {
 	.unbind = cam_jpeg_dev_component_unbind,
 };
 
-static int cam_jpeg_dev_remove(struct platform_device *pdev)
+static void cam_jpeg_dev_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_jpeg_dev_component_ops);
-	return 0;
 }
 
 static int cam_jpeg_dev_probe(struct platform_device *pdev)
@@ -267,7 +267,7 @@ static int cam_jpeg_dev_probe(struct platform_device *pdev)
 
 struct platform_driver jpeg_driver = {
 	.probe = cam_jpeg_dev_probe,
-	.remove = cam_jpeg_dev_remove,
+	CAM_PLATFORM_REMOVE(cam_jpeg_dev_remove),
 	.driver = {
 		.name = "cam_jpeg",
 		.owner = THIS_MODULE,

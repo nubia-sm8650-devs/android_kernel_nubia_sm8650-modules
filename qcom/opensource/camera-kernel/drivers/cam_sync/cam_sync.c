@@ -2934,10 +2934,9 @@ static int cam_sync_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_sync_remove(struct platform_device *pdev)
+static void cam_sync_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_sync_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_sync_dt_match[] = {
@@ -2949,7 +2948,7 @@ MODULE_DEVICE_TABLE(of, cam_sync_dt_match);
 
 struct platform_driver cam_sync_driver = {
 	.probe = cam_sync_probe,
-	.remove = cam_sync_remove,
+	CAM_PLATFORM_REMOVE(cam_sync_remove),
 	.driver = {
 		.name = "cam_sync",
 		.owner = THIS_MODULE,

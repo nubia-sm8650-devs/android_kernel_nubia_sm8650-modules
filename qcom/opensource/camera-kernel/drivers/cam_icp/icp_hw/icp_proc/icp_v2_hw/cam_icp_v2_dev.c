@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
 #include <linux/of_device.h>
+#include "cam_compat.h"
 
 #include "camera_main.h"
 #include "cam_debug_util.h"
@@ -217,16 +218,15 @@ static int cam_icp_v2_driver_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_icp_v2_driver_remove(struct platform_device *pdev)
+static void cam_icp_v2_driver_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_icp_v2_component_ops);
 
-	return 0;
 }
 
 struct platform_driver cam_icp_v2_driver = {
 	.probe = cam_icp_v2_driver_probe,
-	.remove = cam_icp_v2_driver_remove,
+	CAM_PLATFORM_REMOVE(cam_icp_v2_driver_remove),
 	.driver = {
 		.name = "cam-icp_v2",
 		.of_match_table = cam_icp_v2_match,

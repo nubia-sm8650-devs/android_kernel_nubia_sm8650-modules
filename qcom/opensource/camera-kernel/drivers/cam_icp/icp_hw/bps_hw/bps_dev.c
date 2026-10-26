@@ -9,6 +9,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/of_device.h>
 #include <linux/timer.h>
+#include "cam_compat.h"
 #include "bps_core.h"
 #include "bps_soc.h"
 #include "cam_hw.h"
@@ -238,10 +239,9 @@ int cam_bps_probe(struct platform_device *pdev)
 	return rc;
 }
 
-static int cam_bps_remove(struct platform_device *pdev)
+static void cam_bps_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &cam_bps_component_ops);
-	return 0;
 }
 
 static const struct of_device_id cam_bps_dt_match[] = {
@@ -263,7 +263,7 @@ MODULE_DEVICE_TABLE(of, cam_bps_dt_match);
 
 struct platform_driver cam_bps_driver = {
 	.probe = cam_bps_probe,
-	.remove = cam_bps_remove,
+	CAM_PLATFORM_REMOVE(cam_bps_remove),
 	.driver = {
 		.name = "cam-bps",
 		.owner = THIS_MODULE,
