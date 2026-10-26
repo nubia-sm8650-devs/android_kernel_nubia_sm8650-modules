@@ -159,6 +159,14 @@ struct cam_soc_pinctrl_info {
 		CAM_SOC_MAX_PINCTRL_MAP];
 };
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+struct gpio {
+	unsigned int gpio;
+	unsigned long flags;
+	const char *label;
+};
+#endif
+
 /**
  * struct cam_soc_gpio_data:   Information about the gpio pins
  *

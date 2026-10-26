@@ -5,7 +5,9 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/version.h>
 #include <linux/vmalloc.h>
+#include <linux/pinctrl/consumer.h>
 #include <clocksource/arm_arch_timer.h>
 #include "cam_sensor_util.h"
 #include "cam_packet_util.h"

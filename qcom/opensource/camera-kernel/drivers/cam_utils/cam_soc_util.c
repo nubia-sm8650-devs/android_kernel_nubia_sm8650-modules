@@ -4,11 +4,13 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/version.h>
 #include <linux/of.h>
 #include <linux/clk.h>
 #include <linux/slab.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/clk/qcom.h>
 #include "cam_soc_util.h"
 #include "cam_debug_util.h"
@@ -2346,7 +2348,9 @@ int cam_soc_util_dump_clk(struct cam_hw_soc_info *soc_info)
 
 	for (i = 0; i < soc_info->num_clk; i++) {
 		CAM_INFO(CAM_UTIL, "Dumping clock = %s", soc_info->clk_name[i]);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 		qcom_clk_dump(soc_info->clk[i], NULL, false);
+#endif
 	}
 
 	return rc;
@@ -2457,7 +2461,12 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 		return -EINVAL;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	gpio_array_size = of_count_phandle_with_args(of_node, "gpios",
+		"#gpio-cells");
+#else
 	gpio_array_size = of_gpio_count(of_node);
+#endif
 
 	if (gpio_array_size <= 0)
 		return 0;
@@ -2471,7 +2480,11 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 	}
 
 	for (i = 0; i < gpio_array_size; i++) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+		gpio_array[i] = of_get_named_gpio(of_node, "gpios", i);
+#else
 		gpio_array[i] = of_get_gpio(of_node, i);
+#endif
 		CAM_DBG(CAM_UTIL, "gpio_array[%d] = %d", i, gpio_array[i]);
 	}
 
@@ -2523,7 +2536,6 @@ static int cam_soc_util_request_gpio_table(
 			soc_info->gpio_data;
 	struct gpio *gpio_tbl = NULL;
 
-
 	if (!gpio_conf) {
 		CAM_DBG(CAM_UTIL, "No GPIO entry");
 		return 0;
@@ -2559,7 +2571,12 @@ static int cam_soc_util_request_gpio_table(
 			}
 		}
 	} else {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+		for (i = 0; i < size; i++)
+			gpio_free(gpio_tbl[i].gpio);
+#else
 		gpio_free_array(gpio_tbl, size);
+#endif
 	}
 
 	return rc;
