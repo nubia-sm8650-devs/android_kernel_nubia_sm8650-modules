@@ -84,7 +84,11 @@ void crm_timer_exit(struct cam_req_mgr_timer **crm_timer)
 {
 	CAM_DBG(CAM_CRM, "destroy timer %pK @ %pK", *crm_timer, crm_timer);
 	if (*crm_timer) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+		timer_delete_sync(&(*crm_timer)->sys_timer);
+#else
 		del_timer_sync(&(*crm_timer)->sys_timer);
+#endif
 		if (g_cam_req_mgr_timer_cachep)
 			kmem_cache_free(g_cam_req_mgr_timer_cachep, *crm_timer);
 		*crm_timer = NULL;

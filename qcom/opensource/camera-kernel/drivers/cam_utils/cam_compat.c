@@ -205,7 +205,6 @@ void cam_unreserve_icp_fw(struct cam_fw_alloc_info *icp_fw, size_t fw_length)
 
 int cam_ife_notify_safe_lut_scm(bool safe_trigger)
 {
-	const uint32_t smmu_se_ife = 0;
 	uint32_t camera_hw_version, rc = 0;
 
 	rc = cam_cpas_get_cpas_hw_version(&camera_hw_version);
@@ -214,10 +213,16 @@ int cam_ife_notify_safe_lut_scm(bool safe_trigger)
 		case CAM_CPAS_TITAN_170_V100:
 		case CAM_CPAS_TITAN_170_V110:
 		case CAM_CPAS_TITAN_175_V100:
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+		{
+			const uint32_t smmu_se_ife = 0;
+
 			if (qcom_scm_smmu_notify_secure_lut(smmu_se_ife, safe_trigger)) {
 				CAM_ERR(CAM_ISP, "scm call to enable safe failed");
 				rc = -EINVAL;
 			}
+		}
+#endif
 			break;
 		default:
 			break;
@@ -416,6 +421,13 @@ int cam_csiphy_notify_secure_mode(struct csiphy_device *csiphy_dev,
 		return -EINVAL;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	/*
+	 * The vendor SCM extension that owns this call is not upstream.
+	 * Secure CSID lanes stay unsupported until it has a replacement.
+	 */
+	rc = -EINVAL;
+#else
 	if (offset >= CSIPHY_MAX_INSTANCES_PER_PHY) {
 		CAM_ERR(CAM_CSIPHY, "Invalid CSIPHY offset");
 		rc = -EINVAL;
@@ -424,6 +436,7 @@ int cam_csiphy_notify_secure_mode(struct csiphy_device *csiphy_dev,
 		CAM_ERR(CAM_CSIPHY, "SCM call to hypervisor failed");
 		rc = -EINVAL;
 	}
+#endif
 
 	return rc;
 }

@@ -4,6 +4,7 @@
  * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/version.h>
 #include <linux/interconnect.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include "cam_soc_bus.h"
@@ -16,7 +17,15 @@ static inline struct icc_path *cam_wrapper_icc_get(struct device *dev,
 		return (struct icc_path *)BYPASS_VALUE;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	/*
+	 * Numeric node id paths are gone. Bus clients register once the
+	 * DT nodes carry interconnects and of_icc_get() can resolve them.
+	 */
+	return NULL;
+#else
 	return icc_get(dev, src_id, dst_id);
+#endif
 }
 
 static inline void cam_wrapper_icc_put(struct icc_path *path)
