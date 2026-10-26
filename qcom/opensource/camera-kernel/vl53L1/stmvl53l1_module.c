@@ -34,6 +34,7 @@
 #include <linux/kthread.h>
 #include <linux/jhash.h>
 #include <linux/ctype.h>
+#include <linux/version.h>
 
 /*
  * API includes
@@ -49,6 +50,12 @@
  * include default tuning file
  */
 #include "stmvl53l1_tunings.h"
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+#define STMVL53L1_BIN_ATTRIBUTE	const struct bin_attribute
+#else
+#define STMVL53L1_BIN_ATTRIBUTE	struct bin_attribute
+#endif
 
 /* 
  * Abnormal stops error code for HAL Layer
@@ -1975,7 +1982,7 @@ static const struct attribute_group stmvl53l1_attr_group = {
 };
 
 static ssize_t stmvl53l1_calib_data_read(struct file *filp,
-	struct kobject *kobj, struct bin_attribute *attr,
+	struct kobject *kobj, STMVL53L1_BIN_ATTRIBUTE *attr,
 	char *buf, loff_t off, size_t count)
 {
 	struct device *dev = container_of(kobj, struct device, kobj);
@@ -2022,7 +2029,7 @@ error:
 }
 
 static ssize_t stmvl53l1_calib_data_write(struct file *filp,
-	struct kobject *kobj, struct bin_attribute *attr,
+	struct kobject *kobj, STMVL53L1_BIN_ATTRIBUTE *attr,
 	char *buf, loff_t off, size_t count)
 {
 	struct device *dev = container_of(kobj, struct device, kobj);
@@ -2077,7 +2084,7 @@ static struct bin_attribute stmvl53l1_calib_data_attr = {
 };
 
 static ssize_t stmvl53l1_zone_calib_data_read(struct file *filp,
-	struct kobject *kobj, struct bin_attribute *attr,
+	struct kobject *kobj, STMVL53L1_BIN_ATTRIBUTE *attr,
 	char *buf, loff_t off, size_t count)
 {
 	struct device *dev = container_of(kobj, struct device, kobj);
@@ -2124,7 +2131,7 @@ error:
 }
 
 static ssize_t stmvl53l1_zone_calib_data_write(struct file *filp,
-	struct kobject *kobj, struct bin_attribute *attr,
+	struct kobject *kobj, STMVL53L1_BIN_ATTRIBUTE *attr,
 	char *buf, loff_t off, size_t count)
 {
 	struct device *dev = container_of(kobj, struct device, kobj);

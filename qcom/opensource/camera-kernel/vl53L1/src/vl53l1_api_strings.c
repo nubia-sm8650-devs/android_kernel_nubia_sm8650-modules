@@ -14,6 +14,7 @@
 
 
 
+#include <linux/string.h>
 #include "vl53l1_api_core.h"
 #include "vl53l1_api_strings.h"
 #include "vl53l1_error_codes.h"

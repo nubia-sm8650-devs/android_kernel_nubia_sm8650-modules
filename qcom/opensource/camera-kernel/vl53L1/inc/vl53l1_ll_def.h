@@ -1744,7 +1744,7 @@ typedef struct {
 	while (0)
 
 #define VL53L1_COPYSTRING(str, ...) \
-	(strncpy(str, ##__VA_ARGS__, VL53L1_MAX_STRING_LENGTH-1))
+	(strscpy_pad(str, ##__VA_ARGS__, VL53L1_MAX_STRING_LENGTH-1))
 
 #ifdef __cplusplus
 }

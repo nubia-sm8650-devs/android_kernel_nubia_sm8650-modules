@@ -344,7 +344,7 @@ static int stmvl53l1_parse_tree(struct device *dev, struct i2c_data *i2c_data)
 			i2c_data->vdd = NULL;
 			/* try gpio */
 			/*rc = of_property_read_u32_array(dev->of_node,"pwren-gpio", &i2c_data->pwren_gpio, 1);*/
-			i2c_data->pwren_gpio = of_get_named_gpio_flags(dev->of_node, "pwren-gpio", 0, NULL);
+			i2c_data->pwren_gpio = of_get_named_gpio(dev->of_node, "pwren-gpio", 0);
 			if (!gpio_is_valid(i2c_data->pwren_gpio)) {
 				i2c_data->pwren_gpio = -1;
 				vl53l1_wanrmsg(
@@ -359,13 +359,13 @@ static int stmvl53l1_parse_tree(struct device *dev, struct i2c_data *i2c_data)
 			reg = i2c_addr_nb;
 		}
 		client->addr = reg;
-		i2c_data->xsdn_gpio = of_get_named_gpio_flags(dev->of_node, "xsdn-gpio", 0, NULL);
+		i2c_data->xsdn_gpio = of_get_named_gpio(dev->of_node, "xsdn-gpio", 0);
 		if (!gpio_is_valid(i2c_data->xsdn_gpio)) {
 			vl53l1_wanrmsg("Unable to find xsdn_gpio %d", i2c_data->xsdn_gpio);
 			i2c_data->xsdn_gpio = -1;
 		}
 
-		i2c_data->intr_gpio = of_get_named_gpio_flags(dev->of_node, "intr-gpio", 0, NULL);
+		i2c_data->intr_gpio = of_get_named_gpio(dev->of_node, "intr-gpio", 0);
 		if (!gpio_is_valid(i2c_data->intr_gpio)) {
 			vl53l1_wanrmsg("Unable to find intr-gpio %d", i2c_data->intr_gpio);
 			i2c_data->intr_gpio = -1;

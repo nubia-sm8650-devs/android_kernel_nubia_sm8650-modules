@@ -12,6 +12,7 @@
 
 
 
+#include <linux/string.h>
 #include "vl53l1_error_codes.h"
 #include "vl53l1_error_strings.h"
 #include "vl53l1_platform_log.h"
