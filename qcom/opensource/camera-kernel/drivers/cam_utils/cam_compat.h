@@ -133,6 +133,18 @@ int cam_i3c_driver_remove(struct i3c_device *client);
 
 long cam_dma_buf_set_name(struct dma_buf *dmabuf, const char *name);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+#define cam_iommu_map(domain, addr, phys, size, prot) \
+	iommu_map(domain, addr, phys, size, prot, GFP_KERNEL)
+#define cam_iommu_map_sg(domain, iova, sgl, nents, prot) \
+	iommu_map_sg(domain, iova, sgl, nents, prot, GFP_KERNEL)
+#else
+#define cam_iommu_map(domain, addr, phys, size, prot) \
+	iommu_map(domain, addr, phys, size, prot)
+#define cam_iommu_map_sg(domain, iova, sgl, nents, prot) \
+	iommu_map_sg(domain, iova, sgl, nents, prot)
+#endif
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
 #define CAM_PLATFORM_REMOVE(name)	.remove = (name)
 #else
