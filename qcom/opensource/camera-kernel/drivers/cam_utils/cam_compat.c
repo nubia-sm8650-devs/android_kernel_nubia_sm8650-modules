@@ -8,9 +8,12 @@
 #include <linux/dma-buf.h>
 #include <linux/of_address.h>
 #include <linux/slab.h>
+#include <linux/version.h>
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 #include <soc/qcom/rpmh.h>
 #include <soc/qcom/socinfo.h>
+#endif
 
 #include "cam_compat.h"
 #include "cam_debug_util.h"
@@ -114,7 +117,12 @@ int cam_cpas_drv_channel_switch_for_dev(const struct device *dev)
 
 int cam_smmu_fetch_csf_version(struct cam_csf_version *csf_version)
 {
-#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	csf_version->arch_ver = 2;
+	csf_version->max_ver = 0;
+	csf_version->min_ver = 0;
+	return 0;
+#elif KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE
 	struct csf_version csf_ver;
 	int rc;
 
@@ -140,7 +148,8 @@ int cam_smmu_fetch_csf_version(struct cam_csf_version *csf_version)
 
 unsigned long cam_update_dma_map_attributes(unsigned long attrs)
 {
-#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE
+#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	attrs |= DMA_ATTR_QTI_SMMU_PROXY_MAP;
 #endif
 	return attrs;
@@ -148,7 +157,8 @@ unsigned long cam_update_dma_map_attributes(unsigned long attrs)
 
 size_t cam_align_dma_buf_size(size_t len)
 {
-#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE
+#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	len = ALIGN(len, SMMU_PROXY_MEM_ALIGNMENT);
 #endif
 	return len;
@@ -444,6 +454,9 @@ int cam_csiphy_notify_secure_mode(struct csiphy_device *csiphy_dev,
 int cam_update_camnoc_qos_settings(uint32_t use_case_id,
 	uint32_t qos_cnt, struct qcom_scm_camera_qos *scm_buf)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	return -EOPNOTSUPP;
+#else
 	int rc = 0;
 
 	rc = qcom_scm_camera_update_camnoc_qos(use_case_id, qos_cnt, scm_buf);
@@ -453,6 +466,7 @@ int cam_update_camnoc_qos_settings(uint32_t use_case_id,
 	}
 
 	return rc;
+#endif
 }
 
 /* Callback to compare device from match list before adding as component */
@@ -524,7 +538,15 @@ end:
 	return rc;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+void cam_check_iommu_faults(struct iommu_domain *domain,
+	struct cam_smmu_pf_info *pf_info)
+{
+	pf_info->bid = U32_MAX;
+	pf_info->pid = U32_MAX;
+	pf_info->mid = U32_MAX;
+}
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 #include <linux/qcom-iommu-util.h>
 void cam_check_iommu_faults(struct iommu_domain *domain,
 	struct cam_smmu_pf_info *pf_info)
@@ -826,7 +848,14 @@ bool cam_secure_get_vfe_fd_port_config(void)
 #endif
 }
 
-#if KERNEL_VERSION(5, 10, 0) <= LINUX_VERSION_CODE
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+int cam_get_subpart_info(uint32_t *part_info, uint32_t max_num_cam)
+{
+	memset(part_info, 0, max_num_cam * sizeof(*part_info));
+
+	return 0;
+}
+#elif KERNEL_VERSION(5, 10, 0) <= LINUX_VERSION_CODE
 int cam_get_subpart_info(uint32_t *part_info, uint32_t max_num_cam)
 {
 	int rc = 0;

@@ -11,19 +11,34 @@
 #include <linux/platform_device.h>
 #include <linux/component.h>
 #include <linux/iommu.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+#include <linux/firmware/qcom/qcom_scm.h>
+#else
 #include <linux/qcom_scm.h>
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+#define QCOM_SCM_CAMERA_MAX_QOS_CNT	2
+
+struct qcom_scm_camera_qos {
+	u32 offset;
+	u32 val;
+};
+#endif
 #include <linux/list_sort.h>
 #if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
 #include <linux/dma-iommu.h>
 #endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 #include <soc/qcom/of_common.h>
+#endif
 #include <linux/spi/spi.h>
 
 #include "cam_csiphy_dev.h"
 #include "cam_cpastop_hw.h"
 #include "cam_smmu_api.h"
 
-#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE
+#if KERNEL_VERSION(6, 0, 0) <= LINUX_VERSION_CODE && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 #include <smmu-proxy/linux/qti-smmu-proxy.h>
 #include <linux/qcom-dma-mapping.h>
 #endif
@@ -40,7 +55,9 @@
 #include <linux/qcom-dma-mapping.h>
 #endif
 
-#if KERNEL_VERSION(5, 18, 0) <= LINUX_VERSION_CODE
+#if KERNEL_VERSION(6, 13, 0) <= LINUX_VERSION_CODE
+MODULE_IMPORT_NS("DMA_BUF");
+#elif KERNEL_VERSION(5, 18, 0) <= LINUX_VERSION_CODE
 MODULE_IMPORT_NS(DMA_BUF);
 #endif
 
@@ -72,7 +89,25 @@ bool cam_is_mink_api_available(void);
 void cam_free_clear(const void *);
 void cam_check_iommu_faults(struct iommu_domain *domain,
 	struct cam_smmu_pf_info *pf_info);
-static inline int cam_get_ddr_type(void) { return of_fdt_get_ddrtype(); }
+static inline int cam_get_ddr_type(void)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	u32 ddr_type;
+	struct device_node *mem_node;
+
+	mem_node = of_find_node_by_path("/memory");
+	if (!mem_node)
+		return -ENOENT;
+
+	if (of_property_read_u32(mem_node, "ddr_device_type", &ddr_type))
+		ddr_type = -ENOENT;
+
+	of_node_put(mem_node);
+	return ddr_type;
+#else
+	return of_fdt_get_ddrtype();
+#endif
+}
 int cam_compat_util_get_dmabuf_va(struct dma_buf *dmabuf, uintptr_t *vaddr);
 void cam_compat_util_put_dmabuf_va(struct dma_buf *dmabuf, void *vaddr);
 void cam_smmu_util_iommu_custom(struct device *dev,
