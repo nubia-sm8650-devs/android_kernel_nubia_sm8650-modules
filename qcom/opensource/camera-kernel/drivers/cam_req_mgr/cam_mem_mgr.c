@@ -12,8 +12,10 @@
 #include <linux/version.h>
 #include <linux/debugfs.h>
 #if IS_REACHABLE(CONFIG_DMABUF_HEAPS)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 #include <linux/mem-buf.h>
 #include <soc/qcom/secure_buffer.h>
+#endif
 #endif
 
 #include "cam_compat.h"
@@ -878,15 +880,26 @@ static int cam_mem_util_get_dma_buf(size_t len,
 	struct timespec64 ts1, ts2;
 	long microsec = 0;
 	bool use_cached_heap = false;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	struct mem_buf_lend_kernel_arg arg;
 	int vmids[CAM_MAX_VMIDS];
 	int perms[CAM_MAX_VMIDS];
 	int num_vmids = 0;
+#endif
 
 	if (!buf) {
 		CAM_ERR(CAM_MEM, "Invalid params");
 		return -EINVAL;
 	}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	if ((cam_flags & CAM_MEM_FLAG_PROTECTED_MODE) ||
+		(cam_flags & CAM_MEM_FLAG_EVA_NOPIXEL) ||
+		(cam_flags & CAM_MEM_FLAG_UBWC_P_HEAP)) {
+		CAM_ERR(CAM_MEM, "Unsupported secure alloc flags: 0x%x", cam_flags);
+		return -EINVAL;
+	}
+#endif
 
 	if (g_cam_mem_mgr_debug.alloc_profile_enable)
 		CAM_GET_TIMESTAMP(ts1);
@@ -913,6 +926,7 @@ static int cam_mem_util_get_dma_buf(size_t len,
 		}
 	}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	if (cam_flags & CAM_MEM_FLAG_PROTECTED_MODE) {
 		if (IS_CSF25(tbl.csf_version.arch_ver, tbl.csf_version.max_ver)) {
 			heap = tbl.system_heap;
@@ -936,7 +950,9 @@ static int cam_mem_util_get_dma_buf(size_t len,
 		vmids[num_vmids] = VMID_CP_NON_PIXEL;
 		perms[num_vmids] = PERM_READ | PERM_WRITE;
 		num_vmids++;
-	} else if (cam_flags & CAM_MEM_FLAG_UBWC_P_HEAP) {
+	} else
+#endif
+	if (cam_flags & CAM_MEM_FLAG_UBWC_P_HEAP) {
 		if (!tbl.ubwc_p_heap) {
 			CAM_ERR(CAM_MEM, "ubwc-p heap is not available, can't allocate");
 			return -EINVAL;
@@ -1009,6 +1025,7 @@ static int cam_mem_util_get_dma_buf(size_t len,
 
 	*i_ino = file_inode((*buf)->file)->i_ino;
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	if (((cam_flags & CAM_MEM_FLAG_PROTECTED_MODE) &&
 		!IS_CSF25(tbl.csf_version.arch_ver, tbl.csf_version.max_ver)) ||
 		(cam_flags & CAM_MEM_FLAG_EVA_NOPIXEL)) {
@@ -1030,6 +1047,7 @@ static int cam_mem_util_get_dma_buf(size_t len,
 			goto end;
 		}
 	}
+#endif
 
 	CAM_DBG(CAM_MEM, "Allocate success, len=%zu, *buf=%pK, i_ino=%lu", len, *buf, *i_ino);
 
@@ -1041,9 +1059,11 @@ static int cam_mem_util_get_dma_buf(size_t len,
 	}
 
 	return rc;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 end:
 	dma_buf_put(*buf);
 	return rc;
+#endif
 }
 #else
 
