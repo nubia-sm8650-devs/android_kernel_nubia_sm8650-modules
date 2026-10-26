@@ -315,7 +315,7 @@ TRACE_EVENT(cam_delay_detect,
 		__string(entity, entity)
 		__string(text, text)
 		__field(uint64_t, req_id)
-		__field(uint64_t, ctx_id)
+		__field(uint32_t, ctx_id)
 		__field(int32_t, link_hdl)
 		__field(int32_t, session_hdl)
 		__field(int32_t, rc)
