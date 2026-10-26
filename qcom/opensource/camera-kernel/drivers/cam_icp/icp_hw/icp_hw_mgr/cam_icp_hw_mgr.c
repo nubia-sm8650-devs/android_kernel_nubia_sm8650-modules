@@ -1711,7 +1711,7 @@ static int cam_icp_mgr_device_resume(struct cam_icp_hw_mgr *hw_mgr,
 	CAM_DBG(CAM_PERF, "%s core_info 0x%x",
 		ctx_data->ctx_id_string, core_info_mask);
 
-	size = sizeof(struct hfi_cmd_prop) + sizeof(struct hfi_dev_pc);
+	size = struct_size(dbg_prop, prop_data, 3);
 	dbg_prop = kzalloc(size, GFP_KERNEL);
 	if (!dbg_prop) {
 		CAM_ERR(CAM_ICP, "%s Allocate command prop failed",
@@ -4817,7 +4817,7 @@ static int cam_icp_mgr_send_memory_region_info(
 	if (!num_regions)
 		return 0;
 
-	payload_size = sizeof(struct hfi_cmd_prop) +
+	payload_size = struct_size(set_prop, prop_data, 1) +
 		(sizeof(struct hfi_cmd_config_mem_regions)) +
 		(sizeof(struct hfi_cmd_mem_region_info) * (num_regions - 1));
 
@@ -7444,13 +7444,16 @@ static int cam_icp_mgr_acquire_hw(void *hw_mgr_priv, void *acquire_hw_args)
 	}
 
 	if (ctx_data->icp_dev_acquire_info->num_out_res > 1) {
+		struct cam_icp_res_info *out_res =
+			ctx_data->icp_dev_acquire_info->out_res;
+
 		CAM_TRACE(CAM_ICP,
 			"%s: Acquired, out_res[1] : format=%d, widht=%d, height=%d, fps=%d",
 			ctx_data->ctx_id_string,
-			ctx_data->icp_dev_acquire_info->out_res[1].format,
-			ctx_data->icp_dev_acquire_info->out_res[1].width,
-			ctx_data->icp_dev_acquire_info->out_res[1].height,
-			ctx_data->icp_dev_acquire_info->out_res[1].fps);
+			out_res[1].format,
+			out_res[1].width,
+			out_res[1].height,
+			out_res[1].fps);
 	}
 
 	return 0;

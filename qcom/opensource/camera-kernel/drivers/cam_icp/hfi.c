@@ -427,8 +427,7 @@ int hfi_cmd_ubwc_config(int client_handle, uint32_t *ubwc_cfg)
 	uint32_t size = 0;
 	int rc;
 
-	size = sizeof(struct hfi_cmd_prop) +
-		sizeof(struct hfi_cmd_ubwc_cfg);
+	size = struct_size(dbg_prop, prop_data, 3);
 
 	rc = hfi_get_client_info(client_handle, &hfi);
 	if (rc) {
@@ -475,8 +474,7 @@ int hfi_cmd_ubwc_config_ext(int client_handle, uint32_t *ubwc_ipe_cfg,
 		return rc;
 	}
 
-	size = sizeof(struct hfi_cmd_prop) +
-		sizeof(struct hfi_cmd_ubwc_cfg_ext);
+	size = struct_size(dbg_prop, prop_data, 7);
 
 	CAM_DBG(CAM_HFI,
 		"[%s] hfi hdl: %d size of ubwc %u, ubwc_ipe_cfg[rd-0x%x,wr-0x%x] ubwc_bps_cfg[rd-0x%x,wr-0x%x] ubwc_ofe_cfg[rd-0x%x,wr-0x%x]",
@@ -535,8 +533,7 @@ int hfi_set_debug_level(int client_handle, u64 icp_dbg_type, uint32_t lvl)
 	if (hfi)
 		hfi->dbg_lvl = lvl;
 
-	size = sizeof(struct hfi_cmd_prop) +
-		sizeof(struct hfi_debug);
+	size = struct_size(dbg_prop, prop_data, 3);
 
 	prop = kzalloc(size, GFP_KERNEL);
 	if (!prop)
@@ -575,7 +572,7 @@ int hfi_set_fw_dump_levels(int client_handle, uint32_t hang_dump_lvl,
 	CAM_DBG(CAM_HFI, "[%s] hfi hdl: %d fw dump ENTER",
 		hfi->client_name, client_handle);
 
-	size = sizeof(struct hfi_cmd_prop) + sizeof(uint32_t);
+	size = struct_size(fw_dump_level_switch_prop, prop_data, 2);
 	prop = kzalloc(size, GFP_KERNEL);
 	if (!prop)
 		return -ENOMEM;
@@ -623,7 +620,7 @@ int hfi_send_freq_info(int client_handle, int32_t freq)
 	if (!(hfi->dbg_lvl & HFI_DEBUG_MSG_PERF))
 		return -EINVAL;
 
-	size = sizeof(struct hfi_cmd_prop) + sizeof(freq);
+	size = struct_size(dbg_prop, prop_data, 2);
 	prop = kzalloc(size, GFP_KERNEL);
 	if (!prop)
 		return -ENOMEM;
@@ -690,7 +687,7 @@ int hfi_send_system_cmd(int client_handle, uint32_t type, uint64_t data, uint32_
 		struct hfi_cmd_prop prop;
 
 		if ((uint32_t)data == (uint32_t)HFI_PROP_SYS_DEBUG_CFG) {
-			prop.size = sizeof(struct hfi_cmd_prop);
+			prop.size = struct_size(&prop, prop_data, 1);
 			prop.pkt_type = type;
 			prop.num_prop = 1;
 			prop.prop_data[0] = HFI_PROP_SYS_DEBUG_CFG;
