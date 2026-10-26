@@ -768,8 +768,13 @@ static int cam_mem_mgr_get_dma_heaps(void)
 	tbl.ubwc_p_movable_heap = NULL;
 
 	tbl.system_heap = dma_heap_find("qcom,system");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	if (IS_ERR_OR_NULL(tbl.system_heap))
+		tbl.system_heap = dma_heap_find("system");
+#endif
 	if (IS_ERR_OR_NULL(tbl.system_heap)) {
-		rc = PTR_ERR(tbl.system_heap);
+		rc = IS_ERR(tbl.system_heap) ?
+			PTR_ERR(tbl.system_heap) : -ENODEV;
 		CAM_ERR(CAM_MEM, "qcom system heap not found, rc=%d", rc);
 		tbl.system_heap = NULL;
 		goto put_heaps;
@@ -784,6 +789,10 @@ static int cam_mem_mgr_get_dma_heaps(void)
 	}
 
 	tbl.system_uncached_heap = dma_heap_find("qcom,system-uncached");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	if (IS_ERR_OR_NULL(tbl.system_uncached_heap))
+		tbl.system_uncached_heap = dma_heap_find("system-uncached");
+#endif
 	if (IS_ERR_OR_NULL(tbl.system_uncached_heap)) {
 		if (tbl.force_cache_allocs) {
 			/* optional, we anyway do not use uncached */
@@ -793,7 +802,8 @@ static int cam_mem_mgr_get_dma_heaps(void)
 			tbl.system_uncached_heap = NULL;
 		} else {
 			/* fatal, must need uncached heaps */
-			rc = PTR_ERR(tbl.system_uncached_heap);
+			rc = IS_ERR(tbl.system_uncached_heap) ?
+				PTR_ERR(tbl.system_uncached_heap) : -ENODEV;
 			CAM_ERR(CAM_MEM,
 				"qcom system-uncached heap not found, rc=%d",
 				rc);
@@ -816,6 +826,13 @@ static int cam_mem_mgr_get_dma_heaps(void)
 	}
 
 	tbl.secure_display_heap = dma_heap_find("qcom,display");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	if (IS_ERR_OR_NULL(tbl.secure_display_heap)) {
+		CAM_DBG(CAM_MEM,
+			"secure display heap not found, secure allocs stay unsupported");
+		tbl.secure_display_heap = NULL;
+	}
+#else
 	if (IS_ERR_OR_NULL(tbl.secure_display_heap)) {
 		rc = PTR_ERR(tbl.secure_display_heap);
 		CAM_ERR(CAM_MEM, "qcom,display heap not found, rc=%d",
@@ -823,6 +840,7 @@ static int cam_mem_mgr_get_dma_heaps(void)
 		tbl.secure_display_heap = NULL;
 		goto put_heaps;
 	}
+#endif
 
 	tbl.camera_heap = dma_heap_find("qcom,camera");
 	if (IS_ERR_OR_NULL(tbl.camera_heap)) {
@@ -1238,6 +1256,15 @@ static int cam_mem_util_check_map_flags(struct cam_mem_mgr_map_cmd_v2 *cmd)
 			"Shared memory buffers are not allowed to be mapped");
 		return -EINVAL;
 	}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	if (cmd->flags & CAM_MEM_FLAG_PROTECTED_MODE) {
+		CAM_ERR(CAM_MEM,
+			"Secure buffers cannot be mapped on this kernel, flags=0x%x",
+			cmd->flags);
+		return -EINVAL;
+	}
+#endif
 
 	return 0;
 }
