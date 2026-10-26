@@ -100,6 +100,9 @@ ccflags-y += -I$(CAMERA_KERNEL_ROOT)/../securemsm-kernel/include/
 # After creating lists, add content of 'ccflags-m' variable to 'ccflags-y' one.
 ccflags-y += ${ccflags-m}
 
+CAM_KVER := $(shell printf "%d%03d%03d" $(VERSION) $(PATCHLEVEL) $(SUBLEVEL) 2>/dev/null || echo 0)
+ccflags-y += $(shell test $(CAM_KVER) -ge 6002000 && echo -Wno-missing-prototypes -Wno-missing-declarations)
+
 camera-y := \
 	drivers/cam_req_mgr/cam_req_mgr_core.o \
 	drivers/cam_req_mgr/cam_req_mgr_dev.o \
