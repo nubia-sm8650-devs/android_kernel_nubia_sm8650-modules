@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/timer.h>
 #include <linux/iopoll.h>
+#include <linux/vmalloc.h>
 #include <media/cam_ope.h>
 #include "cam_io_util.h"
 #include "cam_hw.h"

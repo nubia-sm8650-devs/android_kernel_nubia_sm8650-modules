@@ -6,6 +6,7 @@
 
 #include <linux/module.h>
 #include <linux/firmware.h>
+#include <linux/vmalloc.h>
 
 #include "cam_sensor_cmn_header.h"
 #include "cam_ois_core.h"

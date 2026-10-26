@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/iopoll.h>
 #include <linux/moduleparam.h>
+#include <linux/vmalloc.h>
 #include "cam_common_util.h"
 #include "cam_debug_util.h"
 #include "cam_presil_hw_access.h"

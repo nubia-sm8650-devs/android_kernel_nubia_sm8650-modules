@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/bug.h>
+#include <linux/vmalloc.h>
 
 #include "cam_cdm_intf_api.h"
 #include "cam_cdm_util.h"

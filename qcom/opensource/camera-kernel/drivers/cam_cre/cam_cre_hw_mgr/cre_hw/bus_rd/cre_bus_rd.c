@@ -5,6 +5,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/vmalloc.h>
 #include "cam_hw.h"
 #include "cam_hw_intf.h"
 #include "cam_io_util.h"

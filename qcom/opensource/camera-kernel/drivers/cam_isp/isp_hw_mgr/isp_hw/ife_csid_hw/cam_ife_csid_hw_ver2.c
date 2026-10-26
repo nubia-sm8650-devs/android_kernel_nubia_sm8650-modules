@@ -6,6 +6,7 @@
 
 #include <linux/iopoll.h>
 #include <linux/slab.h>
+#include <linux/vmalloc.h>
 
 #include <media/cam_isp.h>
 #include <media/cam_defs.h>
