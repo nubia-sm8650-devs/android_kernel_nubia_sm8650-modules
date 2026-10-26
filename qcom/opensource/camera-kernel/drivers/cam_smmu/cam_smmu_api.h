@@ -16,7 +16,10 @@
 #include <linux/random.h>
 #include <linux/spinlock_types.h>
 #include <linux/mutex.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 #include <linux/msm_ion.h>
+#endif
 
 #define BYTE_SIZE 8
 #define COOKIE_NUM_BYTE 2
