@@ -4,6 +4,8 @@ KBUILD_OPTIONS += CAMERA_KERNEL_ROOT=$(KERNEL_SRC)/$(M)
 KBUILD_OPTIONS += KERNEL_ROOT=$(KERNEL_SRC)
 KBUILD_OPTIONS += MODNAME=camera
 KBUILD_OPTIONS += BOARD_PLATFORM=$(TARGET_BOARD_PLATFORM)
+
+ifneq ($(shell grep -s '^CONFIG_ARCH_PINEAPPLE=y' $(OUT_DIR)/.config),)
 KBUILD_EXTRA_SYMBOLS := \
     $(OUT_DIR)/../sm8650-modules/qcom/opensource/mmrm-driver/Module.symvers \
     $(OUT_DIR)/../sm8650-modules/qcom/opensource/securemsm-kernel/Module.symvers
@@ -11,6 +13,7 @@ KBUILD_EXTRA_SYMBOLS := \
 ifneq ($(BOARD_PLATFORM), volcano)
 KBUILD_EXTRA_SYMBOLS += \
     $(OUT_DIR)/../sm8650-modules/qcom/opensource/synx-kernel/Module.symvers
+endif
 endif
 
 all: modules

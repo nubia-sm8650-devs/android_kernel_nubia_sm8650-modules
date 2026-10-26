@@ -61,7 +61,11 @@ include $(CAMERA_KERNEL_ROOT)/config/crow.mk
 endif
 
 ifeq ($(BOARD_PLATFORM), pineapple)
+ifeq ($(CONFIG_ARCH_PINEAPPLE), y)
 include $(CAMERA_KERNEL_ROOT)/config/pineapple.mk
+else
+include $(CAMERA_KERNEL_ROOT)/config/pineapple-mainline.mk
+endif
 endif
 
 ifeq ($(BOARD_PLATFORM), volcano)
