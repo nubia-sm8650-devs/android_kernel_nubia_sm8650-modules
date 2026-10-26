@@ -1,0 +1,10 @@
+.*
+!.gitignore
+*.o
+*.d
+*.cmd
+*.mod
+*.mod.c
+*.ko
+modules.order
+Module.symvers
