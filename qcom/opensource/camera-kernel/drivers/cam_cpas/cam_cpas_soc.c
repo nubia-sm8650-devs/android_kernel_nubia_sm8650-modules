@@ -337,7 +337,9 @@ static int cam_cpas_parse_mnoc_node(struct cam_cpas *cpas_core,
 {
 	int rc = 0, count, i;
 	bool ib_voting_needed = false, is_rt_port = false;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	struct of_phandle_args src_args = {0}, dst_args = {0};
+#endif
 
 	ib_voting_needed = of_property_read_bool(curr_node_ptr->tree_dev_node,
 		"ib-bw-voting-needed");
@@ -371,6 +373,7 @@ static int cam_cpas_parse_mnoc_node(struct cam_cpas *cpas_core,
 				return rc;
 			}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 			rc = of_parse_phandle_with_args(mnoc_node, "interconnects",
 				"#interconnect-cells", (2 * i), &src_args);
 			if (rc) {
@@ -406,6 +409,7 @@ static int cam_cpas_parse_mnoc_node(struct cam_cpas *cpas_core,
 
 			cpas_core->axi_port[*mnoc_idx].bus_client.common_data.dst_id =
 				dst_args.args[0];
+#endif
 			cpas_core->axi_port[*mnoc_idx].bus_client.common_data.num_usecases = 2;
 			cpas_core->axi_port[*mnoc_idx].axi_port_name =
 				cpas_core->axi_port[*mnoc_idx].bus_client.common_data.name;
@@ -1173,7 +1177,9 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 	struct platform_device *pdev, struct cam_cpas_private_soc *soc_private)
 {
 	struct device_node *of_node;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 	struct of_phandle_args src_args = {0}, dst_args = {0};
+#endif
 	int count = 0, i = 0, rc = 0, num_bw_values = 0, num_levels = 0;
 	uint32_t cam_drv_en_mask_val = 0;
 	struct cam_cpas *cpas_core = (struct cam_cpas *) cpas_hw->core_info;
@@ -1245,6 +1251,7 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 			return rc;
 		}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
 		rc = of_parse_phandle_with_args(of_node, "interconnects",
 			"#interconnect-cells", 0, &src_args);
 		if (rc) {
@@ -1282,6 +1289,7 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 		}
 
 		cpas_core->ahb_bus_client.common_data.dst_id = dst_args.args[0];
+#endif
 
 		rc = of_property_read_u32(of_node, "cam-ahb-num-cases",
 			&cpas_core->ahb_bus_client.common_data.num_usecases);

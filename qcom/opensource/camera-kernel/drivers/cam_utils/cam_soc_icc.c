@@ -10,19 +10,22 @@
 #include "cam_soc_bus.h"
 
 static inline struct icc_path *cam_wrapper_icc_get(struct device *dev,
-	const int src_id, const int dst_id)
+	const char *name, const int src_id, const int dst_id)
 {
 	if (debug_bypass_drivers & CAM_BYPASS_ICC) {
-		CAM_WARN(CAM_UTIL, "Bypass icc get for %d %d", src_id, dst_id);
+		CAM_WARN(CAM_UTIL, "Bypass icc get for %s", name);
 		return (struct icc_path *)BYPASS_VALUE;
 	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
 	/*
-	 * Numeric node id paths are gone. Bus clients register once the
-	 * DT nodes carry interconnects and of_icc_get() can resolve them.
+	 * Numeric node id paths are gone. Every path sits on the CPAS
+	 * node and of_icc_get() resolves it by interconnect-names entry.
 	 */
-	return NULL;
+	if (!name)
+		return NULL;
+
+	return of_icc_get(dev, name);
 #else
 	return icc_get(dev, src_id, dst_id);
 #endif
@@ -175,6 +178,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 	if (bus_client->common_data->is_drv_port) {
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] =
 			cam_wrapper_icc_get(&pdev->dev,
+			bus_client->common_data->name,
 			bus_client->common_data->src_id, bus_client->common_data->dst_id);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH])) {
 			CAM_ERR(CAM_UTIL,
@@ -187,6 +191,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] =
 		cam_wrapper_icc_get(&pdev->dev,
+			bus_client->common_data->name,
 			bus_client->common_data->src_id, bus_client->common_data->dst_id);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW])) {
 			CAM_ERR(CAM_UTIL,
@@ -223,6 +228,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 	} else {
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] =
 			cam_wrapper_icc_get(&pdev->dev,
+			bus_client->common_data->name,
 			bus_client->common_data->src_id, bus_client->common_data->dst_id);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS])) {
 			CAM_ERR(CAM_UTIL, "failed to register HLOS bus client");
