@@ -157,6 +157,18 @@ long cam_dma_buf_set_name(struct dma_buf *dmabuf, const char *name);
 #define CAM_I2C_PROBE(name)	.probe_new = (name)
 #endif
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+#define cam_dma_buf_map_attachment(attach, dir) \
+	dma_buf_map_attachment_unlocked((attach), (dir))
+#define cam_dma_buf_unmap_attachment(attach, table, dir) \
+	dma_buf_unmap_attachment_unlocked((attach), (table), (dir))
+#else
+#define cam_dma_buf_map_attachment(attach, dir) \
+	dma_buf_map_attachment((attach), (dir))
+#define cam_dma_buf_unmap_attachment(attach, table, dir) \
+	dma_buf_unmap_attachment((attach), (table), (dir))
+#endif
+
 #if KERNEL_VERSION(5, 18, 0) <= LINUX_VERSION_CODE
 void cam_eeprom_spi_driver_remove(struct spi_device *sdev);
 #else
