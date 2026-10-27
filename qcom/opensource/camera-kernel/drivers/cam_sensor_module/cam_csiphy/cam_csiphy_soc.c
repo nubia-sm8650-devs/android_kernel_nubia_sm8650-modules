@@ -4,6 +4,8 @@
  * Copyright (c) 2021-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/of_graph.h>
+
 #include "cam_csiphy_soc.h"
 #include "cam_csiphy_core.h"
 #include "include/cam_csiphy_2_1_0_hwreg.h"
@@ -307,6 +309,68 @@ int32_t cam_csiphy_disable_hw(struct csiphy_device *csiphy_dev, int32_t index)
 	return 0;
 }
 
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+static int cam_csiphy_phy_parse(struct csiphy_device *csiphy_dev)
+{
+	struct device_node *of_node = csiphy_dev->soc_info.dev->of_node;
+	struct device_node *phy_np, *ep;
+	u32 bus_type = 4;
+	u32 lane;
+	int num, i;
+
+	phy_np = of_parse_phandle(of_node, "phys", 0);
+	if (!phy_np)
+		return 0;
+
+	ep = of_graph_get_endpoint_by_regs(phy_np, 0, 0);
+	if (!ep) {
+		CAM_ERR(CAM_CSIPHY, "PHY provider has no port@0 endpoint");
+		of_node_put(phy_np);
+		return -ENODEV;
+	}
+
+	num = of_property_count_u32_elems(ep, "data-lanes");
+	if (num < 1 || num > 4) {
+		CAM_ERR(CAM_CSIPHY, "PHY provider data-lanes count %d", num);
+		of_node_put(ep);
+		of_node_put(phy_np);
+		return -EINVAL;
+	}
+	for (i = 0; i < num; i++) {
+		of_property_read_u32_index(ep, "data-lanes", i, &lane);
+		if (lane < 1 || lane > 4) {
+			CAM_ERR(CAM_CSIPHY, "PHY provider lane %d invalid", lane);
+			of_node_put(ep);
+			of_node_put(phy_np);
+			return -EINVAL;
+		}
+		csiphy_dev->phy_data_lanes[i] = lane - 1;
+	}
+	csiphy_dev->phy_num_data_lanes = num;
+
+	of_property_read_u32(ep, "bus-type", &bus_type);
+	csiphy_dev->phy_is_cphy = (bus_type == 1);
+	of_node_put(ep);
+
+	csiphy_dev->phy = devm_phy_get_by_of_node(csiphy_dev->soc_info.dev,
+						  phy_np);
+	of_node_put(phy_np);
+	if (IS_ERR(csiphy_dev->phy)) {
+		int rc = PTR_ERR(csiphy_dev->phy);
+
+		csiphy_dev->phy = NULL;
+		CAM_ERR(CAM_CSIPHY, "devm_phy_get failed rc %d", rc);
+		return rc;
+	}
+
+	CAM_DBG(CAM_CSIPHY, "PHY provider %s %u lanes",
+		csiphy_dev->phy_is_cphy ? "CPHY" : "DPHY",
+		csiphy_dev->phy_num_data_lanes);
+
+	return 0;
+}
+#endif
+
 int32_t cam_csiphy_parse_dt_info(struct platform_device *pdev,
 	struct csiphy_device *csiphy_dev)
 {
@@ -380,6 +444,17 @@ int32_t cam_csiphy_parse_dt_info(struct platform_device *pdev,
 		rc = -EINVAL;
 		return rc;
 	}
+
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+	rc = cam_csiphy_phy_parse(csiphy_dev);
+	if (rc) {
+		CAM_ERR(CAM_CSIPHY, "PHY provider parse failed rc %d", rc);
+		return rc;
+	}
+
+	if (csiphy_dev->phy)
+		return 0;
+#endif
 
 	if (soc_info->num_clk > CSIPHY_NUM_CLK_MAX) {
 		CAM_ERR(CAM_CSIPHY, "invalid clk count=%d, max is %d",

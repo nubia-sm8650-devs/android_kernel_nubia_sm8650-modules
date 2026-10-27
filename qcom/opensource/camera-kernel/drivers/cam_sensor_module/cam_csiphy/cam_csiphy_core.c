@@ -7,6 +7,11 @@
 #include <linux/module.h>
 
 #include <dt-bindings/msm-camera.h>
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+#include <linux/phy/phy.h>
+#include <linux/phy/phy-mipi-dphy.h>
+#include <linux/phy/phy-mipi-cphy.h>
+#endif
 
 #include "cam_compat.h"
 #include "cam_csiphy_core.h"
@@ -896,6 +901,38 @@ static int __cam_csiphy_parse_lane_info_cmd_buf(
 	lane_assign = csiphy_dev->csiphy_info[index].lane_assign;
 	lane_cnt = csiphy_dev->csiphy_info[index].lane_cnt;
 
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+	if (csiphy_dev->phy) {
+		uint16_t assign = lane_assign;
+		int lane;
+
+		if (csiphy_dev->csiphy_info[index].secure_mode) {
+			CAM_ERR(CAM_CSIPHY,
+				"Secure mode is unsupported over the PHY provider");
+			rc = -EINVAL;
+			goto reset_settings;
+		}
+
+		if (lane_cnt != csiphy_dev->phy_num_data_lanes) {
+			CAM_ERR(CAM_CSIPHY, "lane_cnt %u mismatches PHY provider %u",
+				lane_cnt, csiphy_dev->phy_num_data_lanes);
+			rc = -EINVAL;
+			goto reset_settings;
+		}
+
+		for (lane = 0; lane < lane_cnt; lane++, assign >>= 4) {
+			if ((assign & 0xF) != csiphy_dev->phy_data_lanes[lane]) {
+				CAM_ERR(CAM_CSIPHY,
+					"lane_assign 0x%x nibble %d mismatches PHY provider lane %d",
+					csiphy_dev->csiphy_info[index].lane_assign, lane,
+					csiphy_dev->phy_data_lanes[lane]);
+				rc = -EINVAL;
+				goto reset_settings;
+			}
+		}
+	}
+#endif
+
 	while (lane_cnt--) {
 		rc = cam_csiphy_get_lane_enable(csiphy_dev, index,
 			(lane_assign & 0xF), &lane_enable);
@@ -1628,6 +1665,19 @@ void cam_csiphy_shutdown(struct csiphy_device *csiphy_dev)
 
 	if ((csiphy_dev->csiphy_state == CAM_CSIPHY_START) ||
 		csiphy_dev->start_dev_count) {
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+		if (csiphy_dev->phy) {
+			phy_power_off(csiphy_dev->phy);
+
+			if (g_phy_data[csiphy_dev->soc_info.index].aon_cam_id ==
+				NOT_AON_CAM)
+				cam_cpas_stop(csiphy_dev->cpas_handle);
+
+			csiphy_dev->csiphy_state = CAM_CSIPHY_ACQUIRE;
+			goto phy_shutdown_done;
+		}
+#endif
+
 		soc_info = &csiphy_dev->soc_info;
 
 		for (i = 0; i < csiphy_dev->acquire_count; i++) {
@@ -1679,6 +1729,9 @@ void cam_csiphy_shutdown(struct csiphy_device *csiphy_dev)
 	}
 
 	if (csiphy_dev->csiphy_state == CAM_CSIPHY_ACQUIRE) {
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+phy_shutdown_done:
+#endif
 		for (i = 0; i < csiphy_dev->acquire_count; i++) {
 			if (csiphy_dev->csiphy_info[i].hdl_data.device_hdl
 				!= -1)
@@ -1734,6 +1787,55 @@ static int32_t cam_csiphy_external_cmd(struct csiphy_device *csiphy_dev,
 
 	return rc;
 }
+
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+static int cam_csiphy_phy_program(struct csiphy_device *csiphy_dev,
+	struct cam_csiphy_param *param)
+{
+	union phy_configure_opts opts = {0};
+	enum phy_mode mode;
+	u64 rate;
+	int rc;
+
+	if (param->csiphy_3phase != csiphy_dev->phy_is_cphy) {
+		CAM_ERR(CAM_CSIPHY, "acquire type %d mismatches PHY provider %d",
+			param->csiphy_3phase, csiphy_dev->phy_is_cphy);
+		return -EINVAL;
+	}
+
+	if (param->csiphy_3phase) {
+		/* data_rate is bits/s per trio, the hs clock is symbols/s / 2 */
+		rate = div64_u64(param->data_rate * 7, 32);
+		rc = phy_mipi_cphy_get_default_config_for_hsclk(rate,
+			param->lane_cnt, &opts.mipi_cphy);
+	} else {
+		/* data_rate is bits/s per lane, the bus is DDR */
+		rate = div64_u64(param->data_rate, 2);
+		rc = phy_mipi_dphy_get_default_config_for_hsclk(rate,
+			param->lane_cnt, &opts.mipi_dphy);
+	}
+	if (rc) {
+		CAM_ERR(CAM_CSIPHY, "no config for rate %llu rc %d", rate, rc);
+		return rc;
+	}
+
+	mode = param->csiphy_3phase ? PHY_MODE_MIPI_CPHY : PHY_MODE_MIPI_DPHY;
+
+	rc = phy_set_mode(csiphy_dev->phy, mode);
+	if (rc) {
+		CAM_ERR(CAM_CSIPHY, "phy_set_mode failed rc %d", rc);
+		return rc;
+	}
+
+	rc = phy_configure(csiphy_dev->phy, &opts);
+	if (rc) {
+		CAM_ERR(CAM_CSIPHY, "phy_configure failed rc %d", rc);
+		return rc;
+	}
+
+	return phy_power_on(csiphy_dev->phy);
+}
+#endif
 
 static int cam_csiphy_update_lane_selection(struct csiphy_device *csiphy, int index, bool enable)
 {
@@ -2282,6 +2384,17 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			goto release_mutex;
 		}
 
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+		if (csiphy_dev->phy &&
+			(csiphy_acq_params.combo_mode ||
+			csiphy_acq_params.cphy_dphy_combo_mode)) {
+			CAM_ERR(CAM_CSIPHY,
+				"Combo modes are unsupported over the PHY provider");
+			rc = -EINVAL;
+			goto release_mutex;
+		}
+#endif
+
 		if (csiphy_acq_params.combo_mode == 1) {
 			CAM_DBG(CAM_CSIPHY, "combo mode stream detected");
 			csiphy_dev->combo_mode = 1;
@@ -2416,6 +2529,32 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		}
 
 		param = &csiphy_dev->csiphy_info[offset];
+
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+		if (csiphy_dev->phy) {
+			if (--csiphy_dev->start_dev_count == 0) {
+				phy_power_off(csiphy_dev->phy);
+
+				if (!g_phy_data[soc_info->index].is_configured_for_main) {
+					if (cam_csiphy_cpas_ops(csiphy_dev->cpas_handle,
+						false)) {
+						CAM_ERR(CAM_CSIPHY, "Failed in de-voting CPAS");
+						rc = -EFAULT;
+					}
+				}
+
+				csiphy_dev->csiphy_state = CAM_CSIPHY_ACQUIRE;
+			}
+
+			CAM_INFO(CAM_CSIPHY,
+				"CAM_STOP_PHYDEV: %d, CSID:%d, Type: %s, slot: %d, Datarate: %llu, Settletime: %llu",
+				soc_info->index, param->conn_csid_idx,
+				csiphy_dev->phy_is_cphy ? "CPHY" : "DPHY",
+				offset, param->data_rate, param->settle_time);
+
+			goto release_mutex;
+		}
+#endif
 
 		if (--csiphy_dev->start_dev_count) {
 			if (param->secure_mode)
@@ -2646,6 +2785,36 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			CAM_ERR(CAM_CSIPHY, "Failed to query DRV enable rc: %d", rc);
 			goto release_mutex;
 		}
+
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+		if (csiphy_dev->phy) {
+			if (!g_phy_data[soc_info->index].is_configured_for_main) {
+				if (cam_csiphy_cpas_ops(csiphy_dev->cpas_handle, true)) {
+					rc = -EFAULT;
+					CAM_ERR(CAM_CSIPHY, "voting CPAS: %d", rc);
+					goto release_mutex;
+				}
+			}
+
+			rc = cam_csiphy_phy_program(csiphy_dev, param);
+			if (rc) {
+				CAM_ERR(CAM_CSIPHY, "PHY provider start failed rc %d", rc);
+				goto cpas_stop;
+			}
+
+			csiphy_dev->start_dev_count++;
+			csiphy_dev->csiphy_state = CAM_CSIPHY_START;
+
+			CAM_INFO(CAM_CSIPHY,
+				"CAM_START_PHYDEV: %d, CSID:%d, Type: %s, dev_cnt: %u, slot: %d, Datarate: %llu, Settletime: %llu",
+				soc_info->index, param->conn_csid_idx,
+				csiphy_dev->phy_is_cphy ? "CPHY" : "DPHY",
+				csiphy_dev->start_dev_count, offset,
+				param->data_rate, param->settle_time);
+
+			goto release_mutex;
+		}
+#endif
 
 		if (csiphy_dev->start_dev_count) {
 			clk_vote_level_high =

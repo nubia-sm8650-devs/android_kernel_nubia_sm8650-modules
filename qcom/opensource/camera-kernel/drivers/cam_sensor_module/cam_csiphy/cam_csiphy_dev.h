@@ -16,6 +16,9 @@
 #include <linux/timer.h>
 #include <linux/kernel.h>
 #include <linux/platform_device.h>
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+#include <linux/phy/phy.h>
+#endif
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-subdev.h>
@@ -458,6 +461,12 @@ struct csiphy_device {
 	bool                                     skip_aux_settings;
 	bool                                     domain_id_security;
 	uint16_t                                 preamble_enable;
+#if IS_REACHABLE(CONFIG_PHY_QCOM_MIPI_CSI2)
+	struct phy                              *phy;
+	bool                                     phy_is_cphy;
+	uint32_t                                 phy_data_lanes[4];
+	uint8_t                                  phy_num_data_lanes;
+#endif
 };
 
 /**
