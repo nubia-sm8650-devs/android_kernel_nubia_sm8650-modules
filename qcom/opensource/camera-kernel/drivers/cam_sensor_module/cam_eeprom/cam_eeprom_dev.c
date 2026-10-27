@@ -542,6 +542,7 @@ static int cam_eeprom_component_bind(struct device *dev,
 free_soc:
 	kfree(soc_private);
 free_cci_client:
+	cam_cci_i2c_adapter_put(e_ctrl->io_master_info.cci_client);
 	kfree(e_ctrl->io_master_info.cci_client);
 free_e_ctrl:
 	kfree(e_ctrl);
@@ -586,6 +587,7 @@ static void cam_eeprom_component_unbind(struct device *dev,
 	mutex_destroy(&(e_ctrl->eeprom_mutex));
 	cam_unregister_subdev(&(e_ctrl->v4l2_dev_str));
 	kfree(soc_info->soc_private);
+	cam_cci_i2c_adapter_put(e_ctrl->io_master_info.cci_client);
 	kfree(e_ctrl->io_master_info.cci_client);
 	platform_set_drvdata(pdev, NULL);
 	v4l2_set_subdevdata(&e_ctrl->v4l2_dev_str.sd, NULL);

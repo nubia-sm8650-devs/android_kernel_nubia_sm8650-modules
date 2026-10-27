@@ -342,6 +342,10 @@ int cam_eeprom_parse_dt(struct cam_eeprom_ctrl_t *e_ctrl)
 			e_ctrl->cci_num = CCI_DEVICE_0;
 
 		e_ctrl->io_master_info.cci_client->cci_device = e_ctrl->cci_num;
+		rc = cam_cci_i2c_adapter_get(
+			e_ctrl->io_master_info.cci_client, of_node);
+		if (rc)
+			return rc;
 		CAM_DBG(CAM_EEPROM, "cci-index %d", e_ctrl->cci_num, rc);
 	}
 

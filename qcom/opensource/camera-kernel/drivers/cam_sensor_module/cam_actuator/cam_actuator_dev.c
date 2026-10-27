@@ -443,6 +443,7 @@ free_mem:
 free_soc:
 	kfree(soc_private);
 free_cci_client:
+	cam_cci_i2c_adapter_put(a_ctrl->io_master_info.cci_client);
 	kfree(a_ctrl->io_master_info.cci_client);
 free_ctrl:
 	devm_kfree(&pdev->dev, a_ctrl);
@@ -471,6 +472,7 @@ static void cam_actuator_platform_component_unbind(struct device *dev,
 	mutex_unlock(&(a_ctrl->actuator_mutex));
 	cam_unregister_subdev(&(a_ctrl->v4l2_dev_str));
 
+	cam_cci_i2c_adapter_put(a_ctrl->io_master_info.cci_client);
 	kfree(a_ctrl->io_master_info.cci_client);
 	a_ctrl->io_master_info.cci_client = NULL;
 	kfree(a_ctrl->soc_info.soc_private);

@@ -8,6 +8,196 @@
 #include "cam_sensor_i2c.h"
 #include "cam_cci_dev.h"
 
+#define CCI_I2C_XFER_WRITE_MAX 440
+#define CCI_I2C_XFER_READ_MAX 255
+
+int32_t cam_cci_i2c_adapter_get(struct cam_sensor_cci_client *cci_client,
+	struct device_node *of_node)
+{
+	struct device_node *bus;
+	struct i2c_adapter *adap;
+
+	bus = of_parse_phandle(of_node, "cci-i2c-bus", 0);
+	if (!bus)
+		return 0;
+
+	adap = of_find_i2c_adapter_by_node(bus);
+	of_node_put(bus);
+	if (!adap) {
+		CAM_ERR(CAM_SENSOR, "cci-i2c-bus adapter not found");
+		return -EPROBE_DEFER;
+	}
+
+	cci_client->i2c_adapter = adap;
+
+	return 0;
+}
+
+void cam_cci_i2c_adapter_put(struct cam_sensor_cci_client *cci_client)
+{
+	if (!cci_client || !cci_client->i2c_adapter)
+		return;
+
+	i2c_put_adapter(cci_client->i2c_adapter);
+	cci_client->i2c_adapter = NULL;
+}
+
+static void cam_cci_i2c_fill(unsigned char *buf, uint32_t data,
+	enum camera_sensor_i2c_type type)
+{
+	int i;
+
+	for (i = 0; i < type; i++)
+		buf[i] = data >> (BITS_PER_BYTE * (type - i - 1));
+}
+
+static int32_t cam_cci_i2c_txdata(struct cam_sensor_cci_client *cci_client,
+	unsigned char *txdata, uint16_t length)
+{
+	int32_t rc = -EIO;
+	uint16_t retries = cci_client->retries ? cci_client->retries : 1;
+	struct i2c_msg msg = {
+		.addr = cci_client->sid,
+		.flags = 0,
+		.len = length,
+		.buf = txdata,
+	};
+
+	while (retries--) {
+		rc = i2c_transfer(cci_client->i2c_adapter, &msg, 1);
+		if (rc == 1)
+			return 0;
+		if (rc != -ENXIO)
+			break;
+	}
+
+	CAM_ERR(CAM_SENSOR, "i2c write failed sid 0x%x rc %d",
+		cci_client->sid, rc);
+
+	return rc > 0 ? -EIO : rc;
+}
+
+static int32_t cam_cci_i2c_rxdata(struct cam_sensor_cci_client *cci_client,
+	unsigned char *rxdata, enum camera_sensor_i2c_type addr_type,
+	uint16_t length)
+{
+	int32_t rc = -EIO;
+	uint16_t retries = cci_client->retries ? cci_client->retries : 1;
+	struct i2c_msg msgs[] = {
+		{
+			.addr = cci_client->sid,
+			.flags = 0,
+			.len = addr_type,
+			.buf = rxdata,
+		},
+		{
+			.addr = cci_client->sid,
+			.flags = I2C_M_RD,
+			.len = length,
+			.buf = rxdata,
+		},
+	};
+
+	while (retries--) {
+		rc = i2c_transfer(cci_client->i2c_adapter, msgs, 2);
+		if (rc == 2)
+			return 0;
+		if (rc != -ENXIO)
+			break;
+	}
+
+	CAM_ERR(CAM_SENSOR, "i2c read failed sid 0x%x rc %d",
+		cci_client->sid, rc);
+
+	return rc > 0 ? -EIO : rc;
+}
+
+static int32_t cam_cci_i2c_read_xfer(struct cam_sensor_cci_client *cci_client,
+	uint32_t addr, uint8_t *data,
+	enum camera_sensor_i2c_type addr_type, uint32_t num_byte)
+{
+	uint32_t offset = 0;
+	uint32_t chunk;
+	int32_t rc = 0;
+	unsigned char *buf;
+
+	buf = kzalloc(addr_type + CCI_I2C_XFER_READ_MAX, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	while (offset < num_byte) {
+		chunk = min_t(uint32_t, num_byte - offset,
+			CCI_I2C_XFER_READ_MAX);
+		cam_cci_i2c_fill(buf, addr + offset, addr_type);
+		rc = cam_cci_i2c_rxdata(cci_client, buf, addr_type, chunk);
+		if (rc < 0)
+			goto end;
+
+		memcpy(data + offset, buf, chunk);
+		offset += chunk;
+	}
+
+end:
+	kfree(buf);
+	return rc;
+}
+
+static int32_t cam_cci_i2c_write_xfer(struct cam_sensor_cci_client *cci_client,
+	struct cam_sensor_i2c_reg_setting *write_setting,
+	enum cam_cci_cmd_type cmd)
+{
+	struct cam_sensor_i2c_reg_array *reg_setting =
+		write_setting->reg_setting;
+	enum camera_sensor_i2c_type addr_type = write_setting->addr_type;
+	enum camera_sensor_i2c_type data_type = write_setting->data_type;
+	bool stream = cmd == MSM_CCI_I2C_WRITE_BURST ||
+		cmd == MSM_CCI_I2C_WRITE_SEQ;
+	unsigned char *buf;
+	uint16_t offset;
+	int32_t rc = 0;
+	int i = 0;
+
+	buf = kzalloc(CCI_I2C_XFER_WRITE_MAX, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	while (i < write_setting->size) {
+		bool delay_break = false;
+
+		offset = addr_type;
+		cam_cci_i2c_fill(buf, reg_setting->reg_addr, addr_type);
+
+		do {
+			cam_cci_i2c_fill(buf + offset, reg_setting->reg_data,
+				data_type);
+			offset += data_type;
+			i++;
+			if (!stream && reg_setting->delay) {
+				delay_break = true;
+				break;
+			}
+			reg_setting++;
+		} while (i < write_setting->size &&
+			offset + data_type <= CCI_I2C_XFER_WRITE_MAX &&
+			(stream || reg_setting->reg_addr ==
+			(reg_setting - 1)->reg_addr + 1));
+
+		rc = cam_cci_i2c_txdata(cci_client, buf, offset);
+		if (rc < 0)
+			goto end;
+
+		if (delay_break) {
+			usleep_range(reg_setting->delay,
+				reg_setting->delay + 100);
+			reg_setting++;
+		}
+	}
+
+end:
+	kfree(buf);
+	return rc;
+}
+
 int32_t cam_cci_i2c_read(struct cam_sensor_cci_client *cci_client,
 	uint32_t addr, uint32_t *data,
 	enum camera_sensor_i2c_type addr_type,
@@ -23,6 +213,30 @@ int32_t cam_cci_i2c_read(struct cam_sensor_cci_client *cci_client,
 		|| data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
 		|| data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
 		return rc;
+
+	if (cci_client->i2c_adapter) {
+		rc = cam_cci_i2c_read_xfer(cci_client, addr, buf, addr_type,
+			data_type);
+		if (rc < 0) {
+			if (is_probing)
+				CAM_INFO(CAM_SENSOR, "rc = %d", rc);
+			else
+				CAM_ERR(CAM_SENSOR, "rc = %d", rc);
+			return rc;
+		}
+
+		if (data_type == CAMERA_SENSOR_I2C_TYPE_BYTE)
+			*data = buf[0];
+		else if (data_type == CAMERA_SENSOR_I2C_TYPE_WORD)
+			*data = buf[0] << 8 | buf[1];
+		else if (data_type == CAMERA_SENSOR_I2C_TYPE_3B)
+			*data = buf[0] << 16 | buf[1] << 8 | buf[2];
+		else
+			*data = buf[0] << 24 | buf[1] << 16 |
+				buf[2] << 8 | buf[3];
+
+		return rc;
+	}
 
 	cci_ctrl.is_probing = is_probing;
 	cci_ctrl.cmd = MSM_CCI_I2C_READ;
@@ -75,6 +289,14 @@ int32_t cam_camera_cci_i2c_read_seq(struct cam_sensor_cci_client *cci_client,
 		return rc;
 	}
 
+	if (cci_client->i2c_adapter) {
+		rc = cam_cci_i2c_read_xfer(cci_client, addr, data, addr_type,
+			num_byte);
+		if (rc < 0)
+			CAM_ERR(CAM_SENSOR, "read seq failed rc = %d", rc);
+		return rc;
+	}
+
 	buf = kzalloc(num_byte, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
@@ -122,20 +344,25 @@ static int32_t cam_cci_i2c_write_table_cmd(
 		|| write_setting->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
 		return rc;
 
-	cci_ctrl.cmd = cmd;
-	cci_ctrl.cci_info = client->cci_client;
-	cci_ctrl.cfg.cci_i2c_write_cfg.reg_setting =
-		write_setting->reg_setting;
-	cci_ctrl.cfg.cci_i2c_write_cfg.data_type = write_setting->data_type;
-	cci_ctrl.cfg.cci_i2c_write_cfg.addr_type = write_setting->addr_type;
-	cci_ctrl.cfg.cci_i2c_write_cfg.size = write_setting->size;
-	rc = v4l2_subdev_call(client->cci_client->cci_subdev,
-		core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
-	if (rc < 0) {
-		CAM_ERR(CAM_SENSOR, "Failed rc = %d", rc);
-		return rc;
+	if (client->cci_client->i2c_adapter) {
+		rc = cam_cci_i2c_write_xfer(client->cci_client, write_setting,
+			cmd);
+	} else {
+		cci_ctrl.cmd = cmd;
+		cci_ctrl.cci_info = client->cci_client;
+		cci_ctrl.cfg.cci_i2c_write_cfg.reg_setting =
+			write_setting->reg_setting;
+		cci_ctrl.cfg.cci_i2c_write_cfg.data_type = write_setting->data_type;
+		cci_ctrl.cfg.cci_i2c_write_cfg.addr_type = write_setting->addr_type;
+		cci_ctrl.cfg.cci_i2c_write_cfg.size = write_setting->size;
+		rc = v4l2_subdev_call(client->cci_client->cci_subdev,
+			core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
+		if (rc < 0) {
+			CAM_ERR(CAM_SENSOR, "Failed rc = %d", rc);
+			return rc;
+		}
+		rc = cci_ctrl.status;
 	}
-	rc = cci_ctrl.status;
 	if (write_setting->delay > 20)
 		msleep(write_setting->delay);
 	else if (write_setting->delay)
@@ -237,6 +464,9 @@ int32_t cam_sensor_cci_i2c_util(struct cam_sensor_cci_client *cci_client,
 	int32_t rc = 0;
 	struct cam_cci_ctrl cci_ctrl;
 
+	if (cci_client->i2c_adapter)
+		return 0;
+
 	cci_ctrl.cmd = cci_cmd;
 	cci_ctrl.cci_info = cci_client;
 	rc = v4l2_subdev_call(cci_client->cci_subdev,
@@ -265,6 +495,18 @@ int32_t zte_cam_cci_i2c_write(struct camera_io_master *client,
 	reg_conf_tbl.reg_addr = addr;
 	reg_conf_tbl.reg_data = data;
 	reg_conf_tbl.delay = 0;
+
+	if (client->cci_client->i2c_adapter) {
+		struct cam_sensor_i2c_reg_setting write_setting = {0};
+
+		write_setting.reg_setting = &reg_conf_tbl;
+		write_setting.size = 1;
+		write_setting.addr_type = addr_type;
+		write_setting.data_type = data_type;
+		return cam_cci_i2c_write_xfer(client->cci_client,
+			&write_setting, MSM_CCI_I2C_WRITE);
+	}
+
 	cci_ctrl.cmd = MSM_CCI_I2C_WRITE;
 	cci_ctrl.cci_info = client->cci_client;
 	cci_ctrl.cfg.cci_i2c_write_cfg.reg_setting = &reg_conf_tbl;

@@ -198,6 +198,8 @@ int32_t camera_io_init(struct camera_io_master *io_master_info)
 
 	switch (io_master_info->master_type) {
 	case CCI_MASTER:
+		if (io_master_info->cci_client->i2c_adapter)
+			return 0;
 		io_master_info->cci_client->cci_subdev = cam_cci_get_subdev(
 						io_master_info->cci_client->cci_device);
 		return cam_sensor_cci_i2c_util(io_master_info->cci_client, MSM_CCI_INIT);
@@ -231,6 +233,8 @@ int32_t camera_io_release(struct camera_io_master *io_master_info)
 
 	switch (io_master_info->master_type) {
 	case CCI_MASTER:
+		if (io_master_info->cci_client->i2c_adapter)
+			return 0;
 		return cam_sensor_cci_i2c_util(io_master_info->cci_client, MSM_CCI_RELEASE);
 	case I2C_MASTER:
 	case I3C_MASTER:

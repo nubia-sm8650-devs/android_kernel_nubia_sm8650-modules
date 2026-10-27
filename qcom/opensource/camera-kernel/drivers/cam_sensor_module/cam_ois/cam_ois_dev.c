@@ -423,6 +423,7 @@ unreg_subdev:
 free_soc:
 	kfree(soc_private);
 free_cci_client:
+	cam_cci_i2c_adapter_put(o_ctrl->io_master_info.cci_client);
 	kfree(o_ctrl->io_master_info.cci_client);
 free_o_ctrl:
 	kfree(o_ctrl);
@@ -465,6 +466,7 @@ static void cam_ois_component_unbind(struct device *dev,
 	cam_unregister_subdev(&(o_ctrl->v4l2_dev_str));
 
 	kfree(o_ctrl->soc_info.soc_private);
+	cam_cci_i2c_adapter_put(o_ctrl->io_master_info.cci_client);
 	kfree(o_ctrl->io_master_info.cci_client);
 	platform_set_drvdata(pdev, NULL);
 	v4l2_set_subdevdata(&o_ctrl->v4l2_dev_str.sd, NULL);

@@ -303,6 +303,11 @@ static int32_t cam_sensor_driver_get_dt_data(struct cam_sensor_ctrl_t *s_ctrl)
 		s_ctrl->io_master_info.cci_client->cci_device
 			= s_ctrl->cci_num;
 
+		rc = cam_cci_i2c_adapter_get(
+			s_ctrl->io_master_info.cci_client, of_node);
+		if (rc)
+			goto FREE_SENSOR_DATA;
+
 		CAM_DBG(CAM_SENSOR, "cci-index %d", s_ctrl->cci_num);
 	}
 

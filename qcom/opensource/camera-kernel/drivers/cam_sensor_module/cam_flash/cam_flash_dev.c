@@ -479,6 +479,10 @@ static int cam_flash_component_bind(struct device *dev,
 			fctrl->cci_num = CCI_DEVICE_0;
 
 		fctrl->io_master_info.cci_client->cci_device = fctrl->cci_num;
+		rc = cam_cci_i2c_adapter_get(
+			fctrl->io_master_info.cci_client, pdev->dev.of_node);
+		if (rc)
+			goto free_cci_resource;
 		CAM_DBG(CAM_FLASH, "cci-index %d", fctrl->cci_num, rc);
 
 		fctrl->i2c_data.per_frame =
@@ -533,6 +537,7 @@ static int cam_flash_component_bind(struct device *dev,
 	return rc;
 
 free_cci_resource:
+	cam_cci_i2c_adapter_put(fctrl->io_master_info.cci_client);
 	kfree(fctrl->io_master_info.cci_client);
 	fctrl->io_master_info.cci_client = NULL;
 free_resource:
@@ -712,6 +717,7 @@ static int cam_flash_i2c_component_bind(struct device *dev,
 unreg_subdev:
 	cam_unregister_subdev(&(fctrl->v4l2_dev_str));
 free_ctrl_cci_client:
+	cam_cci_i2c_adapter_put(fctrl->io_master_info.cci_client);
 	kfree(fctrl->io_master_info.cci_client);
 free_ctrl:
 	kfree(fctrl);

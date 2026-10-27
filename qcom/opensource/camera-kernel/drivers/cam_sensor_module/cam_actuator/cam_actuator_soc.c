@@ -62,6 +62,10 @@ int32_t cam_actuator_parse_dt(struct cam_actuator_ctrl_t *a_ctrl,
 			/* Set default master 0 */
 			a_ctrl->cci_num = CCI_DEVICE_0;
 		a_ctrl->io_master_info.cci_client->cci_device = a_ctrl->cci_num;
+		rc = cam_cci_i2c_adapter_get(
+			a_ctrl->io_master_info.cci_client, of_node);
+		if (rc)
+			return rc;
 		CAM_DBG(CAM_ACTUATOR, "cci-device %d", a_ctrl->cci_num);
 	}
 

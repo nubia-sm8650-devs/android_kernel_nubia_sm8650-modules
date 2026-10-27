@@ -281,6 +281,7 @@ enum cam_cci_gpio_cmd_type {
 
 struct cam_sensor_cci_client {
 	struct v4l2_subdev *cci_subdev;
+	struct i2c_adapter *i2c_adapter;
 	uint32_t freq;
 	enum i2c_freq_mode i2c_freq_mode;
 	enum cci_i2c_master_t cci_i2c_master;
