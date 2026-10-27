@@ -8,6 +8,7 @@
 #define _CAM_FLASH_DEV_H_
 
 #include <linux/leds.h>
+#include <linux/hrtimer.h>
 #include <linux/platform_device.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -212,6 +213,10 @@ struct cam_flash_ctrl {
 	struct cam_flash_func_tbl           func_tbl;
 	struct led_trigger           *flash_trigger[CAM_FLASH_MAX_LED_TRIGGERS];
 	struct led_trigger           *torch_trigger[CAM_FLASH_MAX_LED_TRIGGERS];
+	struct led_classdev          *flash_led[CAM_FLASH_MAX_LED_TRIGGERS];
+	struct led_classdev          *torch_led[CAM_FLASH_MAX_LED_TRIGGERS];
+	struct hrtimer                flash_timer;
+	bool                          led_class;
 /* I2C related setting */
 	enum   cci_i2c_master_t             cci_i2c_master;
 	enum   cci_device_num               cci_num;
@@ -221,6 +226,9 @@ struct cam_flash_ctrl {
 };
 
 int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg);
+int32_t cam_flash_led_class_get(struct cam_flash_ctrl *fctrl);
+void cam_flash_led_class_put(struct cam_flash_ctrl *fctrl);
+enum hrtimer_restart cam_flash_led_timer(struct hrtimer *timer);
 int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg);
 int cam_flash_pmic_apply_setting(struct cam_flash_ctrl *fctrl, uint64_t req_id);
 int cam_flash_i2c_apply_setting(struct cam_flash_ctrl *fctrl, uint64_t req_id);

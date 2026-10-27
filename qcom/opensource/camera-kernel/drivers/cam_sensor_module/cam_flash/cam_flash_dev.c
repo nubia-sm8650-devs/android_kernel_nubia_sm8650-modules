@@ -449,8 +449,16 @@ static int cam_flash_component_bind(struct device *dev,
 	if (rc) {
 		CAM_ERR(CAM_FLASH, "cam_flash_get_dt_data failed with %d", rc);
 		kfree(fctrl);
-		return -EINVAL;
+		return rc;
 	}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+	hrtimer_init(&fctrl->flash_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	fctrl->flash_timer.function = cam_flash_led_timer;
+#else
+	hrtimer_setup(&fctrl->flash_timer, cam_flash_led_timer,
+		CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#endif
 
 	if (of_find_property(pdev->dev.of_node, "cci-master", NULL)) {
 
@@ -573,6 +581,7 @@ static void cam_flash_component_unbind(struct device *dev,
 	mutex_unlock(&fctrl->flash_mutex);
 	cam_unregister_subdev(&(fctrl->v4l2_dev_str));
 	cam_flash_put_source_node_data(fctrl);
+	cam_flash_led_class_put(fctrl);
 	platform_set_drvdata(pdev, NULL);
 	v4l2_set_subdevdata(&fctrl->v4l2_dev_str.sd, NULL);
 	kfree(fctrl);

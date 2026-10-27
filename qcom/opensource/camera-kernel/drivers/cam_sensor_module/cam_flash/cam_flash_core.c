@@ -5,6 +5,8 @@
  */
 
 #include <linux/module.h>
+#include <linux/hrtimer.h>
+#include <linux/led-class-flash.h>
 
 #include "cam_sensor_cmn_header.h"
 #include "cam_flash_core.h"
@@ -366,6 +368,101 @@ end:
 	return rc;
 }
 
+static int cam_flash_led_torch_on(struct cam_flash_ctrl *fctrl,
+	struct cam_flash_frame_setting *flash_data)
+{
+	struct cam_flash_private_soc *soc_private =
+		fctrl->soc_info.soc_private;
+	enum led_brightness brightness;
+	uint32_t curr, max;
+	int i, rc = 0;
+
+	for (i = 0; i < fctrl->torch_num_sources; i++) {
+		if (!fctrl->torch_led[i])
+			continue;
+
+		max = soc_private->torch_max_current[i];
+		curr = min_t(uint32_t, flash_data->led_current_ma[i], max);
+		brightness = max ? DIV_ROUND_CLOSEST(
+			curr * fctrl->torch_led[i]->max_brightness, max) :
+			LED_OFF;
+
+		rc = led_set_brightness_sync(fctrl->torch_led[i], brightness);
+		if (rc)
+			CAM_ERR(CAM_FLASH, "torch led %d rc %d", i, rc);
+	}
+
+	return rc;
+}
+
+static int cam_flash_led_flash_fire(struct cam_flash_ctrl *fctrl,
+	struct cam_flash_frame_setting *flash_data, bool duration)
+{
+	struct cam_flash_private_soc *soc_private =
+		fctrl->soc_info.soc_private;
+	struct led_classdev_flash *fled;
+	uint64_t timeout_ms;
+	uint32_t curr;
+	int i, rc = 0;
+
+	for (i = 0; i < fctrl->flash_num_sources; i++) {
+		if (!fctrl->flash_led[i])
+			continue;
+
+		fled = lcdev_to_flcdev(fctrl->flash_led[i]);
+		curr = min_t(uint32_t, flash_data->led_current_ma[i],
+			soc_private->flash_max_current[i]);
+		timeout_ms = soc_private->flash_max_duration[i];
+		if (duration && flash_data->flash_active_time_ms)
+			timeout_ms = min(flash_data->flash_active_time_ms,
+				timeout_ms);
+
+		rc |= led_set_flash_brightness(fled, curr * 1000);
+		rc |= led_set_flash_timeout(fled, (u32)(timeout_ms * 1000));
+		rc |= led_set_flash_strobe(fled, true);
+		if (rc)
+			CAM_ERR(CAM_FLASH, "flash led %d rc %d", i, rc);
+	}
+
+	if (duration && flash_data->flash_active_time_ms)
+		hrtimer_start(&fctrl->flash_timer,
+			ms_to_ktime(flash_data->flash_active_time_ms),
+			HRTIMER_MODE_REL);
+
+	return rc;
+}
+
+static int cam_flash_led_off(struct cam_flash_ctrl *fctrl)
+{
+	struct led_classdev_flash *fled;
+	int i, rc = 0;
+
+	for (i = 0; i < fctrl->torch_num_sources; i++)
+		if (fctrl->torch_led[i])
+			led_set_brightness_sync(fctrl->torch_led[i],
+				LED_OFF);
+
+	for (i = 0; i < fctrl->flash_num_sources; i++) {
+		if (!fctrl->flash_led[i])
+			continue;
+
+		fled = lcdev_to_flcdev(fctrl->flash_led[i]);
+		rc |= led_set_flash_strobe(fled, false);
+	}
+
+	return rc;
+}
+
+enum hrtimer_restart cam_flash_led_timer(struct hrtimer *timer)
+{
+	struct cam_flash_ctrl *fctrl =
+		container_of(timer, struct cam_flash_ctrl, flash_timer);
+
+	cam_flash_led_off(fctrl);
+
+	return HRTIMER_NORESTART;
+}
+
 static int cam_flash_ops(struct cam_flash_ctrl *flash_ctrl,
 	struct cam_flash_frame_setting *flash_data, enum camera_flash_opcode op)
 {
@@ -460,6 +557,10 @@ int cam_flash_off(struct cam_flash_ctrl *flash_ctrl)
 		return -EINVAL;
 	}
 	CAM_DBG(CAM_FLASH, "Flash OFF Triggered");
+	if (flash_ctrl->led_class) {
+		hrtimer_cancel(&flash_ctrl->flash_timer);
+		return cam_flash_led_off(flash_ctrl);
+	}
 	if (flash_ctrl->switch_trigger)
 		cam_res_mgr_led_trigger_event(flash_ctrl->switch_trigger,
 			(enum led_brightness)LED_SWITCH_OFF);
@@ -476,6 +577,9 @@ static int cam_flash_low(
 		CAM_ERR(CAM_FLASH, "Flash Data Null");
 		return -EINVAL;
 	}
+
+	if (flash_ctrl->led_class)
+		return cam_flash_led_torch_on(flash_ctrl, flash_data);
 
 	for (i = 0; i < flash_ctrl->flash_num_sources; i++)
 		if (flash_ctrl->flash_trigger[i])
@@ -502,6 +606,10 @@ static int cam_flash_high(
 		return -EINVAL;
 	}
 
+	if (flash_ctrl->led_class)
+		return cam_flash_led_flash_fire(flash_ctrl, flash_data,
+			false);
+
 	for (i = 0; i < flash_ctrl->torch_num_sources; i++)
 		if (flash_ctrl->torch_trigger[i])
 			cam_res_mgr_led_trigger_event(
@@ -525,6 +633,9 @@ static int cam_flash_duration(struct cam_flash_ctrl *fctrl,
 		CAM_ERR(CAM_FLASH, "Flash Data NULL");
 		return -EINVAL;
 	}
+
+	if (fctrl->led_class)
+		return cam_flash_led_flash_fire(fctrl, flash_data, true);
 
 	for (i = 0; i < fctrl->torch_num_sources; i++)
 		if (fctrl->torch_trigger[i])
@@ -1695,17 +1806,23 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 			}
 			flash_query_info =
 				(struct cam_flash_query_curr *)cmd_buf;
+			if (fctrl->led_class) {
+				query_curr_ma =
+					soc_private->flash_max_current[0];
+				rc = 0;
+			} else {
 #if __or(IS_REACHABLE(CONFIG_LEDS_QPNP_FLASH_V2), \
 			IS_REACHABLE(CONFIG_LEDS_QTI_FLASH))
-			rc = cam_flash_led_prepare(fctrl->switch_trigger,
-				QUERY_MAX_AVAIL_CURRENT, &query_curr_ma,
-				soc_private->is_wled_flash);
+				rc = cam_flash_led_prepare(fctrl->switch_trigger,
+					QUERY_MAX_AVAIL_CURRENT, &query_curr_ma,
+					soc_private->is_wled_flash);
 
-			CAM_DBG(CAM_FLASH, "query_curr_ma = %d",
-				query_curr_ma);
+				CAM_DBG(CAM_FLASH, "query_curr_ma = %d",
+					query_curr_ma);
 #else
-			rc = -EOPNOTSUPP;
+				rc = -EOPNOTSUPP;
 #endif
+			}
 
 			if (rc) {
 				CAM_ERR(CAM_FLASH,
