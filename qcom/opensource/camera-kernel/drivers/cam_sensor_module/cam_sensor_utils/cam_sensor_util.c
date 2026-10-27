@@ -2078,6 +2078,11 @@ static int cam_config_mclk_reg(struct cam_sensor_power_ctrl_t *ctrl,
 
 	pd = &ctrl->power_down_setting[index];
 
+	if (ctrl->mclk_pd_on) {
+		cam_soc_util_pd_power_off(soc_info);
+		ctrl->mclk_pd_on = false;
+	}
+
 	for (j = 0; j < num_vreg; j++) {
 		if (!strcmp(soc_info->rgltr_name[j], "cam_clk")) {
 			ps = NULL;
@@ -2183,6 +2188,15 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
 					power_setting->seq_val,
 					soc_info->num_clk);
 				goto power_up_failed;
+			}
+			if (!ctrl->mclk_pd_on) {
+				rc = cam_soc_util_pd_power_on(soc_info);
+				if (rc) {
+					CAM_ERR(CAM_SENSOR_UTIL,
+						"power domain on failed: %d", rc);
+					goto power_up_failed;
+				}
+				ctrl->mclk_pd_on = true;
 			}
 			for (j = 0; j < num_vreg; j++) {
 				if (!strcmp(soc_info->rgltr_name[j],

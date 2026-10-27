@@ -411,5 +411,5 @@ int32_t cam_sensor_parse_dt(struct cam_sensor_ctrl_t *s_ctrl)
 			soc_info->rgltr_name[i]);
 	}
 
-	return rc;
+	return cam_soc_util_pd_runtime_init(soc_info);
 }

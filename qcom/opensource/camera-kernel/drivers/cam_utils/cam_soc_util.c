@@ -11,6 +11,8 @@
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/pm_runtime.h>
+#include <linux/pm_domain.h>
 #include <linux/clk/qcom.h>
 #include "cam_soc_util.h"
 #include "cam_debug_util.h"
@@ -2347,9 +2349,13 @@ int cam_soc_util_dump_clk(struct cam_hw_soc_info *soc_info)
 		return -EINVAL;
 
 	for (i = 0; i < soc_info->num_clk; i++) {
-		CAM_INFO(CAM_UTIL, "Dumping clock = %s", soc_info->clk_name[i]);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+		CAM_INFO(CAM_UTIL, "Dumping clock = %s", soc_info->clk_name[i]);
 		qcom_clk_dump(soc_info->clk[i], NULL, false);
+#else
+		CAM_INFO(CAM_UTIL, "Dumping clock = %s rate = %lu",
+			soc_info->clk_name[i],
+			clk_get_rate(soc_info->clk[i]));
 #endif
 	}
 
@@ -2779,6 +2785,16 @@ int cam_soc_util_get_dt_properties(struct cam_hw_soc_info *soc_info)
 	if (rc)
 		return rc;
 
+	count = of_count_phandle_with_args(of_node,
+		"power-domains", "#power-domain-cells");
+	if (count > CAM_SOC_MAX_POWER_DOMAIN) {
+		CAM_ERR(CAM_UTIL, "Invalid power domain count: %d", count);
+		return -EINVAL;
+	}
+	soc_info->num_pd = max(count, 0);
+	CAM_DBG(CAM_UTIL, "Dev %s, num_pd %d",
+		soc_info->dev_name, soc_info->num_pd);
+
 	rc = cam_soc_util_get_dt_clk_info(soc_info);
 	if (rc)
 		return rc;
@@ -3057,6 +3073,36 @@ static void cam_soc_util_release_pinctrl(struct cam_hw_soc_info *soc_info)
 		devm_pinctrl_put(soc_info->pinctrl_info.pinctrl);
 }
 
+int cam_soc_util_pd_runtime_init(struct cam_hw_soc_info *soc_info)
+{
+	if (!soc_info->num_pd)
+		return 0;
+
+	if (soc_info->num_pd > 1) {
+		CAM_ERR(CAM_UTIL, "Dev %s has %u power domains, expected one",
+			soc_info->dev_name, soc_info->num_pd);
+		return -EINVAL;
+	}
+
+	return devm_pm_runtime_enable(soc_info->dev);
+}
+
+int cam_soc_util_pd_power_on(struct cam_hw_soc_info *soc_info)
+{
+	if (!soc_info->num_pd)
+		return 0;
+
+	return pm_runtime_resume_and_get(soc_info->dev);
+}
+
+void cam_soc_util_pd_power_off(struct cam_hw_soc_info *soc_info)
+{
+	if (!soc_info->num_pd)
+		return;
+
+	pm_runtime_put_sync(soc_info->dev);
+}
+
 static void cam_soc_util_regulator_disable_default(
 	struct cam_hw_soc_info *soc_info)
 {
@@ -3076,6 +3122,8 @@ static void cam_soc_util_regulator_disable_default(
 				cam_wrapper_regulator_disable(soc_info->rgltr[j]);
 		}
 	}
+
+	cam_soc_util_pd_power_off(soc_info);
 }
 
 static int cam_soc_util_regulator_enable_default(
@@ -3089,6 +3137,12 @@ static int cam_soc_util_regulator_enable_default(
 			"%s has invalid regulator number %d",
 			soc_info->dev_name, num_rgltr);
 		return -EINVAL;
+	}
+
+	rc = cam_soc_util_pd_power_on(soc_info);
+	if (rc) {
+		CAM_ERR(CAM_UTIL, "Power domain resume failed");
+		return rc;
 	}
 
 	for (j = 0; j < num_rgltr; j++) {
@@ -3129,6 +3183,8 @@ disable_rgltr:
 				cam_wrapper_regulator_disable(soc_info->rgltr[j]);
 		}
 	}
+
+	cam_soc_util_pd_power_off(soc_info);
 
 	return rc;
 }
@@ -3417,10 +3473,50 @@ int cam_soc_util_request_platform_resource(
 		goto put_clk;
 	}
 
+	if (soc_info->num_pd > 1) {
+		for (i = 0; i < soc_info->num_pd; i++) {
+			soc_info->pd_dev[i] =
+				dev_pm_domain_attach_by_id(soc_info->dev, i);
+			if (IS_ERR(soc_info->pd_dev[i])) {
+				CAM_ERR(CAM_UTIL, "Failed in attaching power domain %d",
+					i);
+				rc = PTR_ERR(soc_info->pd_dev[i]);
+				soc_info->pd_dev[i] = NULL;
+				goto put_pd;
+			}
+
+			soc_info->pd_link[i] = device_link_add(soc_info->dev,
+				soc_info->pd_dev[i],
+				DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME);
+			if (!soc_info->pd_link[i]) {
+				CAM_ERR(CAM_UTIL, "Failed in linking power domain %d",
+					i);
+				rc = -EINVAL;
+				goto put_pd;
+			}
+		}
+	}
+
+	if (soc_info->num_pd)
+		pm_runtime_enable(soc_info->dev);
+
 	if (soc_info->clk_control_enable)
 		cam_soc_util_create_clk_lvl_debugfs(soc_info);
 
 	return rc;
+
+put_pd:
+	for (; i >= 0; i--) {
+		if (soc_info->pd_link[i]) {
+			device_link_del(soc_info->pd_link[i]);
+			soc_info->pd_link[i] = NULL;
+		}
+		if (soc_info->pd_dev[i]) {
+			dev_pm_domain_detach(soc_info->pd_dev[i], true);
+			soc_info->pd_dev[i] = NULL;
+		}
+	}
+	i = soc_info->num_clk;
 
 put_clk:
 
@@ -3506,6 +3602,17 @@ int cam_soc_util_release_platform_resource(struct cam_hw_soc_info *soc_info)
 		if (soc_info->rgltr[i]) {
 			cam_wrapper_regulator_put(soc_info->rgltr[i]);
 			soc_info->rgltr[i] = NULL;
+		}
+	}
+
+	for (i = 0; i < soc_info->num_pd; i++) {
+		if (soc_info->pd_link[i]) {
+			device_link_del(soc_info->pd_link[i]);
+			soc_info->pd_link[i] = NULL;
+		}
+		if (soc_info->pd_dev[i]) {
+			dev_pm_domain_detach(soc_info->pd_dev[i], true);
+			soc_info->pd_dev[i] = NULL;
 		}
 	}
 

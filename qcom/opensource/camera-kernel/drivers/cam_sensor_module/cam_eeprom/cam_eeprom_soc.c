@@ -409,5 +409,5 @@ int cam_eeprom_parse_dt(struct cam_eeprom_ctrl_t *e_ctrl)
 			soc_info->rgltr_name[i]);
 	}
 
-	return rc;
+	return cam_soc_util_pd_runtime_init(soc_info);
 }

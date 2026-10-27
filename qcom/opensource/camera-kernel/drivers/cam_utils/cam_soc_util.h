@@ -43,6 +43,9 @@
 /* maximum number of device clock */
 #define CAM_SOC_MAX_CLK             32
 
+/* maximum number of device power domain */
+#define CAM_SOC_MAX_POWER_DOMAIN    4
+
 /* maximum number of optional device clock */
 #define CAM_SOC_MAX_OPT_CLK    7
 
@@ -219,6 +222,11 @@ struct cam_soc_gpio_data {
  * @rgltr_type:             Array of regulator names
  * @rgltr:                  Array of associated regulator resources
  * @rgltr_delay:            Array of regulator delay values
+ * @num_pd:                 Number of power domains in the DT node
+ * @pd_dev:                 Array of virtual devices attached to the power
+ *                          domains, used only when num_pd is greater than one
+ * @pd_link:                Array of device links from the device to its power
+ *                          domains, used only when num_pd is greater than one
  * @num_clk:                Number of clocks
  * @clk_name:               Array of clock names
  * @clk:                    Array of associated clock resources
@@ -288,6 +296,10 @@ struct cam_hw_soc_info {
 	uint32_t                        rgltr_type[CAM_SOC_MAX_REGULATOR];
 	struct regulator               *rgltr[CAM_SOC_MAX_REGULATOR];
 	uint32_t                        rgltr_delay[CAM_SOC_MAX_REGULATOR];
+
+	uint32_t                        num_pd;
+	struct device                  *pd_dev[CAM_SOC_MAX_POWER_DOMAIN];
+	struct device_link             *pd_link[CAM_SOC_MAX_POWER_DOMAIN];
 
 	uint32_t                        use_shared_clk;
 	uint32_t                        num_clk;
@@ -686,6 +698,39 @@ int cam_soc_util_regulator_disable(struct regulator *rgltr,
 	const char *rgltr_name,
 	uint32_t rgltr_min_volt, uint32_t rgltr_max_volt,
 	uint32_t rgltr_op_mode, uint32_t rgltr_delay);
+
+/**
+ * cam_soc_util_pd_runtime_init()
+ *
+ * @brief:              Enable runtime PM for a device that drives its single
+ *                      power domain without requesting platform resources
+ *
+ * @soc_info:           Device soc information
+ *
+ * @return:             Success or failure
+ */
+int cam_soc_util_pd_runtime_init(struct cam_hw_soc_info *soc_info);
+
+/**
+ * cam_soc_util_pd_power_on()
+ *
+ * @brief:              Power on the DT power domains of the device
+ *
+ * @soc_info:           Device soc information
+ *
+ * @return:             Success or failure
+ */
+int cam_soc_util_pd_power_on(struct cam_hw_soc_info *soc_info);
+
+/**
+ * cam_soc_util_pd_power_off()
+ *
+ * @brief:              Drop the power domain vote taken by
+ *                      cam_soc_util_pd_power_on()
+ *
+ * @soc_info:           Device soc information
+ */
+void cam_soc_util_pd_power_off(struct cam_hw_soc_info *soc_info);
 
 /**
  * cam_soc_util_w()
