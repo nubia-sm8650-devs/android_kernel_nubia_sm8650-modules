@@ -1055,7 +1055,9 @@ static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 		for (i = 0; i < cpas_core->num_valid_camnoc; i++) {
 			CAM_DBG(CAM_CPAS, "QOS settings for %s :",
 				camnoc_info[i]->camnoc_name);
-			for (j = 0; j < camnoc_info[i]->specific_size; j++) {
+			/* The CAMNOC provider owns the static QoS registers. */
+			for (j = 0; !soc_private->camnoc_icc_path &&
+				j < camnoc_info[i]->specific_size; j++) {
 				if (camnoc_info[i]->specific[j].enable) {
 					CAM_DBG(CAM_CPAS,
 						"Updating QoS settings port: %d prot name: %s",

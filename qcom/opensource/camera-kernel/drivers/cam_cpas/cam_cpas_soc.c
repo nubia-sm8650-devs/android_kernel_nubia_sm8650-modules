@@ -5,6 +5,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/interconnect.h>
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -1235,6 +1236,15 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 
 	CAM_DBG(CAM_CPAS, "camnoc-axi-min-ib-bw = %llu",
 		soc_private->camnoc_axi_min_ib_bw);
+
+	soc_private->camnoc_icc_path = devm_of_icc_get(&pdev->dev, "camnoc");
+	if (IS_ERR(soc_private->camnoc_icc_path)) {
+		if (PTR_ERR(soc_private->camnoc_icc_path) == -EPROBE_DEFER)
+			return PTR_ERR(soc_private->camnoc_icc_path);
+
+		soc_private->camnoc_icc_path = NULL;
+		CAM_DBG(CAM_CPAS, "no camnoc interconnect path, using the clock vote");
+	}
 
 	soc_private->client_id_based = of_property_read_bool(of_node,
 		"client-id-based");

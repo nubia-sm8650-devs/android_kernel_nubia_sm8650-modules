@@ -1248,14 +1248,29 @@ static int cam_cpas_util_set_camnoc_axi_hlos_clk_rate(struct cam_hw_soc_info *so
 	 * client.
 	 */
 	if (cpas_core->streamon_clients) {
-		rc = cam_soc_util_set_src_clk_rate(soc_info, CAM_CLK_SW_CLIENT_IDX,
-			hlos_clk_rate, 0);
-		if (rc)
-			CAM_ERR(CAM_CPAS,
-				"Failed in setting camnoc axi clk [BW Clk]:[%llu %lld] rc:%d",
-				req_hlos_camnoc_bw, hlos_clk_rate, rc);
+		if (soc_private->camnoc_icc_path) {
+			u32 bw_kbps = req_hlos_camnoc_bw / 1000;
+
+			rc = icc_set_bw(soc_private->camnoc_icc_path,
+				bw_kbps, bw_kbps);
+			if (rc)
+				CAM_ERR(CAM_CPAS,
+					"Failed in voting camnoc bw [BW Clk]:[%llu %lld] rc:%d",
+					req_hlos_camnoc_bw, hlos_clk_rate, rc);
+		} else {
+			rc = cam_soc_util_set_src_clk_rate(soc_info, CAM_CLK_SW_CLIENT_IDX,
+				hlos_clk_rate, 0);
+			if (rc)
+				CAM_ERR(CAM_CPAS,
+					"Failed in setting camnoc axi clk [BW Clk]:[%llu %lld] rc:%d",
+					req_hlos_camnoc_bw, hlos_clk_rate, rc);
+		}
 
 		cpas_core->applied_camnoc_axi_rate.sw_client = hlos_clk_rate;
+	} else if (soc_private->camnoc_icc_path) {
+		rc = icc_set_bw(soc_private->camnoc_icc_path, 0, 0);
+		if (rc)
+			CAM_ERR(CAM_CPAS, "Failed in releasing camnoc bw rc:%d", rc);
 	}
 
 	return rc;
