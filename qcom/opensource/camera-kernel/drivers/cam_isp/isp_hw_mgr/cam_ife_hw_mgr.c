@@ -17418,14 +17418,17 @@ int cam_ife_hw_mgr_init(struct cam_hw_mgr_intf *hw_mgr_intf, int *iommu_hdl,
 		if (!rc) {
 			struct cam_hw_intf *ife_device =
 				g_ife_hw_mgr.ife_devices[i]->hw_intf;
-			struct cam_hw_info *vfe_hw =
-				(struct cam_hw_info *)
-				ife_device->hw_priv;
-			struct cam_hw_soc_info *soc_info = &vfe_hw->soc_info;
+			struct cam_hw_soc_info *soc_info = NULL;
+
+			ife_device->hw_ops.process_cmd(
+				ife_device->hw_priv,
+				CAM_ISP_HW_CMD_QUERY_REGSPACE_DATA,
+				&soc_info,
+				sizeof(soc_info));
 
 			if (j == 0) {
 				ife_device->hw_ops.process_cmd(
-					vfe_hw,
+					ife_device->hw_priv,
 					CAM_ISP_HW_CMD_QUERY_CAP,
 					&isp_cap,
 					sizeof(struct cam_isp_hw_cap));
@@ -17434,7 +17437,7 @@ int cam_ife_hw_mgr_init(struct cam_hw_mgr_intf *hw_mgr_intf, int *iommu_hdl,
 					isp_cap.max_out_res_type, isp_cap.num_perf_counters);
 
 				ife_device->hw_ops.process_cmd(
-					vfe_hw,
+					ife_device->hw_priv,
 					CAM_ISP_HW_CMD_GET_PATH_PORT_MAP,
 					&path_port_map,
 					sizeof(struct cam_isp_hw_path_port_map));
