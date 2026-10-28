@@ -17,9 +17,13 @@ extern struct platform_driver cam_cpas_driver;
 extern struct platform_driver cam_cdm_intf_driver;
 extern struct platform_driver cam_hw_cdm_driver;
 #ifdef CONFIG_SPECTRA_ISP
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+extern struct platform_driver cam_isp_camss_driver;
+#else
 extern struct platform_driver cam_ife_csid_driver;
 extern struct platform_driver cam_ife_csid_lite_driver;
 extern struct platform_driver cam_vfe_driver;
+#endif
 extern struct platform_driver cam_sfe_driver;
 extern struct platform_driver isp_driver;
 #endif
@@ -100,9 +104,13 @@ static struct platform_driver *const cam_component_platform_drivers[] = {
 	&cam_tfe_csid_driver,
 #endif
 #ifdef CONFIG_SPECTRA_ISP
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	&cam_isp_camss_driver,
+#else
 	&cam_ife_csid_driver,
 	&cam_ife_csid_lite_driver,
 	&cam_vfe_driver,
+#endif
 	&cam_sfe_driver,
 	&isp_driver,
 #endif
