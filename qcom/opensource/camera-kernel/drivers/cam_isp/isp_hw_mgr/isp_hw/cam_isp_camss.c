@@ -981,6 +981,12 @@ static bool cam_isp_camss_need_unpack(struct cam_isp_camss_hw *hw,
 	}
 }
 
+static bool cam_isp_camss_in_tpg(uint32_t res_type)
+{
+	return res_type >= CAM_ISP_IFE_IN_RES_CPHY_TPG_0 &&
+		res_type <= CAM_ISP_IFE_IN_RES_CPHY_TPG_2;
+}
+
 static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 	struct cam_csid_hw_reserve_resource_args *args)
 {
@@ -1013,8 +1019,9 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 
 	phy_sel = in->res_type & 0xFF;
-	if (phy_sel < 1 || phy_sel > CAM_ISP_IFE_IN_RES_PHY_5 - CAM_ISP_IFE_IN_RES_BASE) {
-		CAM_ERR(CAM_ISP, "CSID[%u] in 0x%x unsupported, PHY inputs only",
+	if ((phy_sel < 1 || phy_sel > CAM_ISP_IFE_IN_RES_PHY_5 - CAM_ISP_IFE_IN_RES_BASE) &&
+	    !cam_isp_camss_in_tpg(in->res_type)) {
+		CAM_ERR(CAM_ISP, "CSID[%u] in 0x%x unsupported, PHY and CPHY TPG inputs only",
 			idx, in->res_type);
 		return -EINVAL;
 	}
@@ -1191,7 +1198,10 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 
 	if (!hw->rx_cnt) {
 		memset(&hw->rx, 0, sizeof(hw->rx));
-		hw->rx.phy = (in->res_type & 0xFF) - 1;
+		hw->rx.tpg = cam_isp_camss_in_tpg(in->res_type);
+		hw->rx.phy = hw->rx.tpg ?
+			in->res_type - CAM_ISP_IFE_IN_RES_CPHY_TPG_0 :
+			(in->res_type & 0xFF) - 1;
 		hw->rx.lanes = in->lane_num;
 		hw->rx.lane_cfg = in->lane_cfg;
 		hw->rx.cphy = in->lane_type == CAM_ISP_LANE_TYPE_CPHY;
