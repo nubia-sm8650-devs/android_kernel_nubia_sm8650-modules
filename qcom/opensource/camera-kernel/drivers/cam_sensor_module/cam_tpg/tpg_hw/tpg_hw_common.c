@@ -23,7 +23,7 @@ int tpg_hw_write_settings(struct tpg_hw *hw,
 
 		for (setting_index = 0; setting_index < config->active_count; setting_index++) {
 			tpg_reg_offset = settings->reg_offset;
-			if (tpg_reg_offset >= size) {
+			if (size < 4 || tpg_reg_offset > size - 4 || (tpg_reg_offset & 3)) {
 				CAM_ERR(CAM_TPG, "settings reg_offset error");
 				return -EINVAL;
 			}
