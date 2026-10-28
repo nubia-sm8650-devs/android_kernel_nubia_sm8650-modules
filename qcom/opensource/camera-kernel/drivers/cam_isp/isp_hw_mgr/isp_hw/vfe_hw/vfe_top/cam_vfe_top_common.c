@@ -117,12 +117,16 @@ static int cam_vfe_top_set_hw_clk_rate(struct cam_vfe_top_priv_common *top_commo
 		soc_info->src_clk_idx, cesta_client_idx, cesta_clk_rate_high, cesta_clk_rate_low,
 		(start_stop ? -1 : request_id));
 
-	rc = cam_soc_util_set_src_clk_rate(soc_info, cesta_client_idx, cesta_clk_rate_high,
-		cesta_clk_rate_low);
+	if (top_common->set_clk_rate)
+		rc = top_common->set_clk_rate(top_common, cesta_clk_rate_high, &clk_lvl);
+	else
+		rc = cam_soc_util_set_src_clk_rate(soc_info, cesta_client_idx,
+			cesta_clk_rate_high, cesta_clk_rate_low);
 	if (!rc) {
 		top_common->applied_clk_rate = cesta_clk_rate_high;
-		rc = cam_soc_util_get_clk_level(soc_info, cesta_clk_rate_low,
-			soc_info->src_clk_idx, &clk_lvl);
+		if (!top_common->set_clk_rate)
+			rc = cam_soc_util_get_clk_level(soc_info, cesta_clk_rate_low,
+				soc_info->src_clk_idx, &clk_lvl);
 		if (rc) {
 			CAM_WARN(CAM_ISP,
 				"Failed to get clk level for %s with clk_rate %lu src_idx %d rc %d",

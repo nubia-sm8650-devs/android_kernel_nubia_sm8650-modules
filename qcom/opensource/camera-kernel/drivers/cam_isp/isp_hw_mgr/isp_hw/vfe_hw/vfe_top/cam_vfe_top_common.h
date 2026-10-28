@@ -38,6 +38,8 @@ struct cam_vfe_top_priv_common {
 	unsigned long                   applied_clk_rate;
 	unsigned long                   req_clk_rate[CAM_VFE_TOP_MUX_MAX];
 	bool                            skip_data_rst_on_stop;
+	int (*set_clk_rate)(struct cam_vfe_top_priv_common *top_common,
+		unsigned long rate, int32_t *clk_lvl);
 
 };
 
