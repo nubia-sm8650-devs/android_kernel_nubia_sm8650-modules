@@ -42,6 +42,8 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_RDI_FRAME_STRIDE	0xFFFF
 #define CAM_ISP_CAMSS_PACK_ALIGN_SHIFT	5
 #define CAM_ISP_CAMSS_EPOCH_FACTOR	50
+#define CAM_ISP_CAMSS_CSID_TOP_BASE	1
+#define CAM_ISP_CAMSS_VFE_CAMNOC_BASE	1
 
 #define CAM_ISP_CAMSS_RX_LANE_OVERFLOW	(IFE_CSID_VER2_RX_LANE0_FIFO_OVERFLOW | \
 					 IFE_CSID_VER2_RX_LANE1_FIFO_OVERFLOW | \
@@ -2060,15 +2062,131 @@ static struct cam_hw_ops cam_isp_camss_vfe_ops = {
 	.process_cmd = cam_isp_camss_vfe_process_cmd,
 };
 
-static int cam_isp_camss_reg(struct device_node *np, const char *fmt,
+static struct cam_isp_camss_hw *cam_isp_camss_soc_hw(
+	struct cam_hw_soc_info *soc_info, bool *vfe)
+{
+	struct cam_isp_camss_hw *hw;
+	int i;
+
+	for (i = 0; i < CAM_ISP_CAMSS_NUM_HW; i++) {
+		hw = &cam_isp_camss_hw[i];
+		if (soc_info == &hw->csid_soc_info ||
+		    soc_info == &hw->vfe_hw_info.soc_info) {
+			*vfe = soc_info == &hw->vfe_hw_info.soc_info;
+			return hw;
+		}
+	}
+
+	return NULL;
+}
+
+/* Offsets follow the stock register map, where a lite VFE starts at its CSID */
+static void cam_isp_camss_soc_block(struct cam_isp_camss_hw *hw, bool vfe,
+	uint32_t base_index, uint32_t offset, enum camss_hw_block *block,
+	uint32_t *reg)
+{
+	*reg = offset;
+
+	if (!vfe)
+		*block = base_index == CAM_ISP_CAMSS_CSID_TOP_BASE ?
+			CAMSS_HW_CSID_WRAPPER : CAMSS_HW_CSID;
+	else if (offset < hw->vfe_cdm_shift)
+		*block = CAMSS_HW_CSID;
+	else {
+		*block = CAMSS_HW_IFE;
+		*reg = offset - hw->vfe_cdm_shift;
+	}
+}
+
+static uint32_t cam_isp_camss_soc_read(struct cam_hw_soc_info *soc_info,
+	uint32_t base_index, uint32_t offset)
+{
+	struct cam_isp_camss_hw *hw;
+	enum camss_hw_block block;
+	unsigned long flags;
+	uint32_t reg, val = 0;
+	int rc = -ENODEV;
+	bool vfe;
+
+	hw = cam_isp_camss_soc_hw(soc_info, &vfe);
+	if (!hw || base_index >= soc_info->num_reg_map)
+		return 0;
+
+	if (vfe && base_index == CAM_ISP_CAMSS_VFE_CAMNOC_BASE) {
+		if (offset & 3 || offset >= soc_info->reg_map[base_index].size)
+			rc = -EINVAL;
+		else
+			rc = cam_cpas_reg_read(hw->vfe_soc_private.cpas_handle,
+				CAM_CPAS_REGBASE_CAMNOC, offset, true, &val);
+	} else {
+		cam_isp_camss_soc_block(hw, vfe, base_index, offset, &block,
+			&reg);
+		spin_lock_irqsave(&hw->lock, flags);
+		if (hw->pipe)
+			rc = camss_hw_read_reg(hw->pipe, block, reg, &val);
+		spin_unlock_irqrestore(&hw->lock, flags);
+	}
+
+	if (rc)
+		CAM_ERR_RATE_LIMIT(CAM_ISP, "CAMSS[%u] read of 0x%x base %u failed rc %d",
+			hw->csid_intf.hw_idx, offset, base_index, rc);
+
+	return rc ? 0 : val;
+}
+
+static int cam_isp_camss_soc_write(struct cam_hw_soc_info *soc_info,
+	uint32_t base_index, uint32_t offset, uint32_t data)
+{
+	struct cam_isp_camss_hw *hw;
+	enum camss_hw_block block;
+	struct camss_hw_reg reg;
+	unsigned long flags;
+	int rc = -ENODEV;
+	bool vfe;
+
+	hw = cam_isp_camss_soc_hw(soc_info, &vfe);
+	if (!hw || base_index)
+		return -EINVAL;
+
+	cam_isp_camss_soc_block(hw, vfe, base_index, offset, &block,
+		&reg.offset);
+	reg.value = data;
+	spin_lock_irqsave(&hw->lock, flags);
+	if (hw->pipe)
+		rc = camss_hw_write_regs(hw->pipe, block, &reg, 1);
+	spin_unlock_irqrestore(&hw->lock, flags);
+
+	if (rc)
+		CAM_ERR_RATE_LIMIT(CAM_ISP, "CAMSS[%u] write of 0x%x failed rc %d",
+			hw->csid_intf.hw_idx, offset, rc);
+
+	return rc;
+}
+
+static const struct cam_soc_reg_ops cam_isp_camss_soc_reg_ops = {
+	.read = cam_isp_camss_soc_read,
+	.write = cam_isp_camss_soc_write,
+};
+
+static int cam_isp_camss_reg(struct device_node *np, const char *name,
+	struct resource *res)
+{
+	int i;
+
+	i = of_property_match_string(np, "reg-names", name);
+	if (i < 0 || of_address_to_resource(np, i, res))
+		return -ENODEV;
+
+	return 0;
+}
+
+static int cam_isp_camss_block_reg(struct device_node *np, const char *fmt,
 	uint32_t idx, struct resource *res)
 {
 	char name[16];
-	int i;
 
 	snprintf(name, sizeof(name), fmt, idx);
-	i = of_property_match_string(np, "reg-names", name);
-	if (i < 0 || of_address_to_resource(np, i, res)) {
+	if (cam_isp_camss_reg(np, name, res)) {
 		CAM_ERR(CAM_ISP, "no %s range in the camss node", name);
 		return -ENODEV;
 	}
@@ -2078,7 +2196,8 @@ static int cam_isp_camss_reg(struct device_node *np, const char *fmt,
 
 /*
  * The RT-CDM writes these blocks by DMA at their offset from the RT
- * wrapper origin. CAMSS keeps the only CPU mapping, mem_base stays NULL.
+ * wrapper origin. CAMSS keeps the only CPU mapping, mem_base stays NULL
+ * and CPU register access goes through the claimed pipe.
  */
 static int cam_isp_camss_fill_soc(resource_size_t start, resource_size_t end,
 	u64 rt_base, struct cam_hw_soc_info *soc_info)
@@ -2092,8 +2211,16 @@ static int cam_isp_camss_fill_soc(resource_size_t start, resource_size_t end,
 	soc_info->mem_block_cam_base[0] = start - rt_base;
 	soc_info->reg_map[0].mem_cam_base = start - rt_base;
 	soc_info->reg_map[0].size = end - start + 1;
+	soc_info->reg_ops = &cam_isp_camss_soc_reg_ops;
 
 	return 0;
+}
+
+/* Dump-only register space, read through reg_ops at its own offsets */
+static void cam_isp_camss_add_map(struct cam_hw_soc_info *soc_info,
+	const struct resource *res)
+{
+	soc_info->reg_map[soc_info->num_reg_map++].size = resource_size(res);
 }
 
 /*
@@ -2101,18 +2228,21 @@ static int cam_isp_camss_fill_soc(resource_size_t start, resource_size_t end,
  * pair as one range, so that CamX offsets reach the same registers.
  */
 static int cam_isp_camss_hw_regs(struct cam_isp_camss_hw *hw,
-	struct device_node *np, const u64 *rt_base, uint32_t idx)
+	struct device_node *np, const u64 *rt_base,
+	const struct resource *camnoc, uint32_t idx)
 {
-	struct resource csid, vfe;
+	struct resource csid, vfe, wrapper;
 	resource_size_t vfe_start;
 	uint32_t i = hw->lite ? idx - CAM_ISP_CAMSS_NUM_FULL : idx;
 	int rc;
 
-	rc = cam_isp_camss_reg(np, hw->lite ? "csid_lite%u" : "csid%u", i, &csid);
+	rc = cam_isp_camss_block_reg(np, hw->lite ? "csid_lite%u" : "csid%u",
+		i, &csid);
 	if (rc)
 		return rc;
 
-	rc = cam_isp_camss_reg(np, hw->lite ? "vfe_lite%u" : "vfe%u", i, &vfe);
+	rc = cam_isp_camss_block_reg(np, hw->lite ? "vfe_lite%u" : "vfe%u",
+		i, &vfe);
 	if (rc)
 		return rc;
 
@@ -2126,8 +2256,18 @@ static int cam_isp_camss_hw_regs(struct cam_isp_camss_hw *hw,
 	if (rc)
 		return rc;
 
-	return cam_isp_camss_fill_soc(vfe_start, vfe.end, rt_base[hw->lite],
+	rc = cam_isp_camss_fill_soc(vfe_start, vfe.end, rt_base[hw->lite],
 		&hw->vfe_hw_info.soc_info);
+	if (rc || hw->lite)
+		return rc;
+
+	/* The stock full CSID and VFE carry csid_top and cam_camnoc as base 1 */
+	if (!cam_isp_camss_reg(np, "csid_wrapper", &wrapper))
+		cam_isp_camss_add_map(&hw->csid_soc_info, &wrapper);
+	if (camnoc)
+		cam_isp_camss_add_map(&hw->vfe_hw_info.soc_info, camnoc);
+
+	return 0;
 }
 
 static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
@@ -2296,7 +2436,9 @@ static void cam_isp_camss_hw_free(struct cam_isp_camss_hw *hw)
 static int cam_isp_camss_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
 {
-	struct device_node *camss_np;
+	struct device_node *camss_np, *cpas_np;
+	struct resource camnoc;
+	bool has_camnoc = false;
 	struct camss *camss;
 	u64 rt_base[2];
 	uint32_t i;
@@ -2315,6 +2457,12 @@ static int cam_isp_camss_component_bind(struct device *dev,
 		goto err_node;
 	}
 
+	cpas_np = of_find_compatible_node(NULL, NULL, "qcom,cam-cpas");
+	if (cpas_np) {
+		has_camnoc = !cam_isp_camss_reg(cpas_np, "cam_camnoc", &camnoc);
+		of_node_put(cpas_np);
+	}
+
 	camss = camss_hw_get(dev, camss_np);
 	if (IS_ERR(camss)) {
 		rc = PTR_ERR(camss);
@@ -2330,7 +2478,8 @@ static int cam_isp_camss_component_bind(struct device *dev,
 		if (rc)
 			goto err_release;
 
-		rc = cam_isp_camss_hw_regs(hw, camss_np, rt_base, i);
+		rc = cam_isp_camss_hw_regs(hw, camss_np, rt_base,
+			has_camnoc ? &camnoc : NULL, i);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "CAMSS[%u] register ranges invalid rc %d",
 				i, rc);
