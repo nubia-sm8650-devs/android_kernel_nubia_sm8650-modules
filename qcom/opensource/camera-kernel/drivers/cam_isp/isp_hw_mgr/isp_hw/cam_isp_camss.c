@@ -36,7 +36,7 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_LITE_RDI_MAX	4
 #define CAM_ISP_CAMSS_RDI_UNPACK_MAX	3
 #define CAM_ISP_CAMSS_OUT_MAX		25
-#define CAM_ISP_CAMSS_IN_MAX		4
+#define CAM_ISP_CAMSS_IN_MAX		5
 #define CAM_ISP_CAMSS_PLANES		2
 #define CAM_ISP_CAMSS_OUT_RES_MAX(hw)	(CAM_ISP_IFE_OUT_RES_BASE + ((hw)->lite ? 34 : 37))
 #define CAM_ISP_CAMSS_RDI_FRAME_WIDTH	0xFFFF
@@ -295,6 +295,8 @@ static enum camss_hw_path cam_isp_camss_res_path(struct cam_isp_camss_hw *hw,
 
 	if (res_id == CAM_IFE_PIX_PATH_RES_IPP)
 		p = CAMSS_HW_PATH_IPP;
+	else if (res_id == CAM_IFE_PIX_PATH_RES_PPP)
+		p = CAMSS_HW_PATH_PPP;
 	else if (res_id < CAM_IFE_PIX_PATH_RES_IPP)
 		p = CAMSS_HW_PATH_RDI0 + res_id;
 	else
@@ -712,7 +714,7 @@ static int cam_isp_camss_csid_get_caps(void *hw_priv,
 
 	caps->num_rdis = hw->num_rdi;
 	caps->num_pix = hw->lite ? 0 : 1;
-	caps->num_ppp = 0;
+	caps->num_ppp = hw->lite ? 0 : 1;
 	caps->major_version = 6;
 	caps->minor_version = 8;
 	caps->version_incr = 0;
@@ -810,6 +812,7 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	struct cam_ife_csid_path_format fmt;
 	uint32_t out_format, epoch;
 	bool ipp = args->res_id == CAM_IFE_PIX_PATH_RES_IPP;
+	bool ppp = args->res_id == CAM_IFE_PIX_PATH_RES_PPP;
 	int rc;
 
 	if (args->out_port)
@@ -819,7 +822,7 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	else
 		out_format = CAM_FORMAT_BASE;
 
-	if (ipp) {
+	if (ipp || ppp) {
 		*unpack = false;
 		rc = cam_ife_csid_get_format_ipp_ppp(in->format[0], &fmt);
 	} else {
@@ -841,6 +844,8 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 		cfg->bin_h = hw->binning && in->horizontal_bin;
 		cfg->bin_v = hw->binning && in->vertical_bin;
 		cfg->bin_qcfa = hw->binning && in->qcfa_bin;
+	} else if (ppp) {
+		cfg->bin_h = hw->binning && in->horizontal_bin;
 	} else {
 		cfg->plain_format = fmt.plain_fmt;
 		cfg->packing_mipi = fmt.packing_fmt;
@@ -860,7 +865,8 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 		epoch = path->end_line;
 	if (path->binned)
 		epoch >>= 1;
-	cfg->epoch_line = epoch;
+	if (!ppp)
+		cfg->epoch_line = epoch;
 
 	if (!hw->rx_cnt) {
 		memset(&hw->rx, 0, sizeof(hw->rx));
@@ -1020,17 +1026,23 @@ static int cam_isp_camss_csid_release(void *hw_priv,
 }
 
 /*
- * Mirrors cam_ife_csid_ver2_program_ipp_path() and program_rdi_path(). The
- * IPP reports the frame events of a pixel context, only from the master of
- * a dual pair. The slave neither latches its own register update nor
- * resumes, the master drives both.
+ * Mirrors cam_ife_csid_ver2_program_ipp_path(), program_ppp_path() and
+ * program_rdi_path(). The IPP reports the frame events of a pixel context,
+ * only from the master of a dual pair. The slave neither latches its own
+ * register update nor resumes, the master drives both. The PPP reports
+ * errors only.
  */
 static void cam_isp_camss_path_events(struct cam_isp_camss_path *path,
 	enum camss_hw_path p)
 {
-	bool primary = p == CAMSS_HW_PATH_IPP ?
-		path->cfg.sync != CAMSS_HW_SYNC_SLAVE :
-		path->node.is_rdi_primary_res;
+	bool primary;
+
+	if (p == CAMSS_HW_PATH_IPP)
+		primary = path->cfg.sync != CAMSS_HW_SYNC_SLAVE;
+	else if (p == CAMSS_HW_PATH_PPP)
+		primary = false;
+	else
+		primary = path->node.is_rdi_primary_res;
 
 	path->cfg.events = 0;
 	path->forward_sof = false;
@@ -1235,7 +1247,8 @@ static int cam_isp_camss_init_config(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 
 	path = cam_isp_camss_to_path(hw, init_cfg->node_res);
-	if (!path || !path->handle_camif_irq)
+	if (!path || !path->handle_camif_irq ||
+	    cam_isp_camss_path_id(hw, path) == CAMSS_HW_PATH_PPP)
 		return 0;
 
 	epoch = (path->end_line - path->start_line) *
@@ -3109,7 +3122,7 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 
 	hw->lite = idx >= CAM_ISP_CAMSS_NUM_FULL;
 	hw->num_rdi = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_RDI_MAX;
-	hw->num_in = CAM_ISP_CAMSS_IN_MAX;
+	hw->num_in = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_IN_MAX;
 	hw->num_out = hw->lite ? ARRAY_SIZE(cam_isp_camss_lite_ports) :
 		ARRAY_SIZE(cam_isp_camss_full_ports);
 
@@ -3123,8 +3136,10 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 	hw->vfe_hw_info.core_info = hw;
 	hw->vfe_hw_info.hw_state = CAM_HW_STATE_POWER_DOWN;
 
-	if (!hw->lite)
+	if (!hw->lite) {
 		set_bit(CAMSS_HW_PATH_IPP, &hw->path_avail);
+		set_bit(CAMSS_HW_PATH_PPP, &hw->path_avail);
+	}
 	for (i = 0; i < hw->num_rdi; i++)
 		set_bit(CAMSS_HW_PATH_RDI0 + i, &hw->path_avail);
 
@@ -3138,6 +3153,10 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 			node->res_id = CAM_IFE_PIX_PATH_RES_IPP;
 			snprintf(node->res_name, sizeof(node->res_name),
 				"csid_%u_ipp", idx);
+		} else if (i == CAMSS_HW_PATH_PPP) {
+			node->res_id = CAM_IFE_PIX_PATH_RES_PPP;
+			snprintf(node->res_name, sizeof(node->res_name),
+				"csid_%u_ppp", idx);
 		} else {
 			node->res_id = CAM_IFE_PIX_PATH_RES_RDI_0 +
 				i - CAMSS_HW_PATH_RDI0;
@@ -3146,18 +3165,22 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 		}
 	}
 
-	/* The stock VFE 880 top lists CAMIF first, then the RDIs */
+	/* The stock VFE 880 top lists CAMIF and PDLIB first, then the RDIs */
 	for (i = 0; i < hw->num_in; i++) {
 		struct cam_isp_resource_node *in = &hw->vfe_in[i].node;
-		uint32_t rdi = hw->lite ? i : i - 1;
+		uint32_t rdi = hw->lite ? i : i - 2;
 
 		in->res_type = CAM_ISP_RESOURCE_VFE_IN;
 		in->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
 		in->hw_intf = hw->vfe_intf.hw_intf;
-		if (!hw->lite && !i) {
+		if (!hw->lite && i == 0) {
 			in->res_id = CAM_ISP_HW_VFE_IN_CAMIF;
 			snprintf(in->res_name, sizeof(in->res_name),
 				"vfe_%u_in_camif", idx);
+		} else if (!hw->lite && i == 1) {
+			in->res_id = CAM_ISP_HW_VFE_IN_PDLIB;
+			snprintf(in->res_name, sizeof(in->res_name),
+				"vfe_%u_in_pdlib", idx);
 		} else {
 			in->res_id = CAM_ISP_HW_VFE_IN_RDI0 + rdi;
 			snprintf(in->res_name, sizeof(in->res_name),
