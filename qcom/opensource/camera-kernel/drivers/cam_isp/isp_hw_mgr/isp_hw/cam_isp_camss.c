@@ -62,6 +62,8 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_PATH_ILLEGAL_PROG	BIT(0)
 #define CAM_ISP_CAMSS_PATH_FRAME_SIZE	(BIT(13) | BIT(14))
 #define CAM_ISP_CAMSS_PATH_OVERFLOW	BIT(19)
+#define CAM_ISP_CAMSS_PATH_OUT_OF_SYNC	BIT(28)
+#define CAM_ISP_CAMSS_OUT_OF_SYNC_MAX	3
 #define CAM_ISP_CAMSS_TOP_SENSOR_SWITCH	BIT(1)
 #define CAM_ISP_CAMSS_TOP_VOTE_UP_LATE	BIT(19)
 #define CAM_ISP_CAMSS_TOP_LINE_BUF	BIT(20)
@@ -99,8 +101,11 @@ struct cam_isp_camss_path {
 	bool handle_camif_irq;
 	bool forward_sof;
 	bool discarding;
+	bool skip_discard;
 	uint32_t discard_frames;
 	uint32_t sof_cnt;
+	uint32_t sec_evt;
+	atomic_t out_of_sync_cnt;
 };
 
 struct cam_isp_camss_in {
@@ -269,6 +274,8 @@ struct cam_isp_camss_hw {
 	unsigned long path_mask;
 	bool binning;
 	bool lcr;
+	u8 lcr_rdis;
+	bool mup;
 
 	bool sfe_ctx;
 	int sfe;
@@ -482,13 +489,20 @@ static void cam_isp_camss_path_event(struct cam_isp_camss_hw *hw,
 	struct cam_isp_sof_ts_data sof_ts;
 	struct cam_isp_hw_event_info info;
 	cam_hw_mgr_event_cb_func cb;
+	bool secondary = false;
 	void *priv;
 
 	if (path >= CAMSS_HW_PATH_NUM || !test_bit(path, &hw->path_avail))
 		return;
 
 	res = &hw->paths[path].node;
-	if (evt == CAM_ISP_HW_EVENT_SOF && !cam_isp_camss_sof_forward(hw, path))
+	if (evt == CAM_ISP_HW_EVENT_SOF)
+		secondary = hw->paths[path].sec_evt & CAM_IFE_CSID_EVT_SOF;
+	else if (evt == CAM_ISP_HW_EVENT_EPOCH)
+		secondary = hw->paths[path].sec_evt & CAM_IFE_CSID_EVT_EPOCH;
+
+	if (evt == CAM_ISP_HW_EVENT_SOF &&
+	    !cam_isp_camss_sof_forward(hw, path) && !secondary)
 		return;
 
 	if (!cam_isp_camss_csid_cb(hw, res, &cb, &priv))
@@ -502,6 +516,7 @@ static void cam_isp_camss_path_event(struct cam_isp_camss_hw *hw,
 	info.hw_idx = hw->csid_intf.hw_idx;
 	info.res_type = res->res_type;
 	info.res_id = res->res_id;
+	info.is_secondary_evt = secondary;
 	info.event_data = &sof_ts;
 
 	cb(priv, evt, &info);
@@ -625,6 +640,41 @@ static uint32_t cam_isp_camss_top_err_type(u32 status)
 	return err_type;
 }
 
+/*
+ * Mirrors the SENSOR_SWITCH_OUT_OF_SYNC_FRAME_DROP handling of the IPP and
+ * RDI bottom halves of cam_ife_csid_hw_ver2.c. The IPP always counts it
+ * and turns the third one in a row into its error. An RDI reports other
+ * path errors first, gives a subscribed frame drop as a secondary event,
+ * and the primary RDI turns the third one in a row into an error.
+ */
+static uint32_t cam_isp_camss_out_of_sync(struct cam_isp_camss_hw *hw,
+	enum camss_hw_path p, uint32_t err_type, bool *secondary)
+{
+	struct cam_isp_camss_path *path = &hw->paths[p];
+	bool notify;
+
+	*secondary = false;
+	if (p == CAMSS_HW_PATH_IPP)
+		return atomic_inc_return(&path->out_of_sync_cnt) >=
+			CAM_ISP_CAMSS_OUT_OF_SYNC_MAX ?
+			CAM_ISP_HW_ERROR_CSID_SENSOR_FRAME_DROP : err_type;
+
+	if (err_type)
+		return err_type;
+
+	notify = path->sec_evt & CAM_IFE_CSID_EVT_SENSOR_SYNC_FRAME_DROP;
+	*secondary = true;
+
+	if (path->node.is_rdi_primary_res &&
+	    atomic_inc_return(&path->out_of_sync_cnt) >=
+	    CAM_ISP_CAMSS_OUT_OF_SYNC_MAX) {
+		notify = true;
+		*secondary = false;
+	}
+
+	return notify ? CAM_ISP_HW_ERROR_CSID_SENSOR_FRAME_DROP : 0;
+}
+
 static void cam_isp_camss_error(void *priv, enum camss_hw_err_src src,
 				enum camss_hw_path path, u32 status,
 				bool fatal)
@@ -634,6 +684,7 @@ static void cam_isp_camss_error(void *priv, enum camss_hw_err_src src,
 	struct cam_isp_hw_error_event_info err;
 	struct cam_isp_hw_event_info info;
 	cam_hw_mgr_event_cb_func cb;
+	bool secondary = false;
 	uint32_t err_type = 0;
 	void *cb_priv;
 
@@ -658,6 +709,9 @@ static void cam_isp_camss_error(void *priv, enum camss_hw_err_src src,
 		CAM_ERR(CAM_ISP, "CSID[%u] %s status 0x%x",
 			hw->csid_intf.hw_idx, res->res_name, status);
 		err_type = cam_isp_camss_path_err_type(status);
+		if (status & CAM_ISP_CAMSS_PATH_OUT_OF_SYNC)
+			err_type = cam_isp_camss_out_of_sync(hw, path, err_type,
+				&secondary);
 		break;
 	case CAMSS_HW_ERR_TOP:
 		CAM_ERR(CAM_ISP, "CSID[%u] top status 0x%x",
@@ -678,6 +732,7 @@ static void cam_isp_camss_error(void *priv, enum camss_hw_err_src src,
 	info.res_type = CAM_ISP_RESOURCE_PIX_PATH;
 	info.res_id = res ? res->res_id : 0;
 	info.reg_val = status;
+	info.is_secondary_evt = secondary;
 	info.in_core_idx = hw->sfe >= 0 ? hw->sfe : CAM_ISP_CAMSS_NO_IN_CORE;
 	info.event_data = &err;
 
@@ -946,14 +1001,17 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 	}
 
-	if (in->num_valid_vc_dt != 1 || in->dynamic_sensor_switch_en ||
-	    args->sec_evt_config.en_secondary_evt || args->sfe_inline_shdr ||
+	if (in->num_valid_vc_dt != 1 ||
+	    (args->sec_evt_config.en_secondary_evt &&
+	     (args->res_id == CAM_IFE_PIX_PATH_RES_IPP ||
+	      args->res_id == CAM_IFE_PIX_PATH_RES_PPP)) ||
+	    (args->sfe_inline_shdr && (!args->sfe_en ||
+	     args->res_id > CAM_IFE_PIX_PATH_RES_RDI_2)) ||
 	    args->is_offline || (args->sfe_en && hw->lite) ||
 	    (args->out_port && args->out_port->secure_mode)) {
 		CAM_ERR(CAM_ISP,
-			"CSID[%u] path %u vc_dt %u switch %u sec_evt %u shdr %u offline %u sfe %u secure %u unsupported",
+			"CSID[%u] path %u vc_dt %u sec_evt %u shdr %u offline %u sfe %u secure %u unsupported",
 			idx, args->res_id, in->num_valid_vc_dt,
-			in->dynamic_sensor_switch_en,
 			args->sec_evt_config.en_secondary_evt,
 			args->sfe_inline_shdr, args->is_offline, args->sfe_en,
 			args->out_port ? args->out_port->secure_mode : 0);
@@ -1032,6 +1090,10 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	path->binned = in->horizontal_bin || in->qcfa_bin;
 	path->unpack_msb = *unpack;
 	path->handle_camif_irq = args->handle_camif_irq;
+	path->sec_evt = args->sec_evt_config.en_secondary_evt ?
+		args->sec_evt_config.evt_type : 0;
+	atomic_set(&path->out_of_sync_cnt, 0);
+	cfg->shdr = args->sfe_inline_shdr;
 
 	epoch = (path->end_line - path->start_line) *
 		CAM_ISP_CAMSS_EPOCH_FACTOR / 100;
@@ -1049,6 +1111,7 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 		hw->rx.lane_cfg = in->lane_cfg;
 		hw->rx.cphy = in->lane_type == CAM_ISP_LANE_TYPE_CPHY;
 		hw->rx.epd = !!in->epd_supported;
+		hw->rx.dyn_switch = !!in->dynamic_sensor_switch_en;
 	}
 
 	return 0;
@@ -1148,8 +1211,10 @@ static void cam_isp_camss_discard_reset(struct cam_isp_camss_hw *hw,
 	if (path->discarding)
 		hw->discard_cnt--;
 	path->discarding = false;
+	path->skip_discard = false;
 	path->discard_frames = 0;
 	path->sof_cnt = 0;
+	atomic_set(&path->out_of_sync_cnt, 0);
 	spin_unlock_irqrestore(&hw->lock, flags);
 }
 
@@ -1198,6 +1263,7 @@ static int cam_isp_camss_csid_release(void *hw_priv,
 	WRITE_ONCE(hw->bus_err_on, false);
 	hw->sfe_ctx = false;
 	hw->sfe = -1;
+	hw->mup = false;
 
 	return 0;
 }
@@ -1232,8 +1298,10 @@ static void cam_isp_camss_path_events(struct cam_isp_camss_path *path,
 			path->forward_sof = true;
 		}
 	}
-	if (path->discarding)
+	if (path->discarding || (path->sec_evt & CAM_IFE_CSID_EVT_SOF))
 		path->cfg.events |= CAMSS_HW_EV_SOF;
+	if (path->sec_evt & CAM_IFE_CSID_EVT_EPOCH)
+		path->cfg.events |= CAMSS_HW_EV_EPOCH;
 }
 
 /* Mirrors cam_ife_csid_ver2_enable_path() */
@@ -1319,7 +1387,7 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 	}
 
 	if (!args->is_internal_start && rup_paths)
-		camss_hw_rup(pipe, rup_paths, false);
+		camss_hw_rup(pipe, rup_paths, hw->mup);
 
 	if (!hw->rx_enabled) {
 		hw->rx.vc_full_width =
@@ -1393,6 +1461,7 @@ static int cam_isp_camss_csid_stop(void *hw_priv, void *stop_args,
 
 	hw->rx_enabled = false;
 	hw->lcr = false;
+	hw->lcr_rdis = 0;
 
 	return rc;
 }
@@ -1435,8 +1504,12 @@ static int cam_isp_camss_csid_reg_update(struct cam_isp_camss_hw *hw,
 			set_bit(cam_isp_camss_path_id(hw, path), &paths);
 	}
 
+	if (rup_args->mup_en)
+		hw->mup = rup_args->mup_val;
+
+	/* Outside a request the last MUP applied by CDM stays in effect */
 	if (rup_args->reg_write) {
-		camss_hw_rup(pipe, paths, false);
+		camss_hw_rup(pipe, paths, rup_args->last_applied_mup);
 		return 0;
 	}
 
@@ -1451,7 +1524,7 @@ static int cam_isp_camss_csid_reg_update(struct cam_isp_camss_hw *hw,
 		return -ENOMEM;
 	}
 
-	reg = camss_hw_rup_reg(pipe, paths, false);
+	reg = camss_hw_rup_reg(pipe, paths, hw->mup);
 	cdm_util_ops->cdm_write_regrandom(rup_args->cmd.cmd_buf_addr, 1,
 		(uint32_t *)&reg);
 	rup_args->cmd.used_bytes = size * 4;
@@ -1574,6 +1647,7 @@ static int cam_isp_camss_csid_deinit(void *hw_priv, void *deinit_args,
 		return 0;
 
 	hw->lcr = false;
+	hw->lcr_rdis = 0;
 
 	return cam_cpas_stop(hw->csid_cpas_handle);
 }
@@ -1650,13 +1724,62 @@ static int cam_isp_camss_discard_cfg(struct cam_isp_camss_hw *hw,
 
 	spin_lock_irqsave(&hw->lock, flags);
 	if (path->node.res_state == CAM_ISP_RESOURCE_STATE_RESERVED &&
-	    !path->discarding) {
+	    !path->discarding && !path->skip_discard) {
 		path->discarding = true;
 		path->sof_cnt = 0;
 		path->discard_frames = args->num_frames;
 		hw->discard_cnt++;
 	}
 	spin_unlock_irqrestore(&hw->lock, flags);
+
+	return 0;
+}
+
+/* Mirrors cam_ife_csid_ver2_set_dynamic_switch_config() */
+static int cam_isp_camss_dynamic_switch(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_mode_switch_update_args *args)
+{
+	struct cam_ife_csid_discard_frame_cfg_update *exp = &args->exp_update_args;
+	struct cam_isp_camss_path *path;
+	unsigned long flags;
+	unsigned int i;
+
+	if (args->mup_args.use_mup)
+		hw->mup = args->mup_args.mup_val;
+
+	if (!exp->reset_discard_cfg)
+		return 0;
+
+	spin_lock_irqsave(&hw->lock, flags);
+	for (i = exp->num_exposures; i < CAM_ISP_CAMSS_RDI_UNPACK_MAX; i++) {
+		if (!test_bit(CAMSS_HW_PATH_RDI0 + i, &hw->path_mask))
+			continue;
+
+		path = &hw->paths[CAMSS_HW_PATH_RDI0 + i];
+		if (path->node.res_state != CAM_ISP_RESOURCE_STATE_RESERVED)
+			continue;
+
+		path->skip_discard = true;
+		if (path->discarding) {
+			path->discarding = false;
+			path->discard_frames = 0;
+			hw->discard_cnt--;
+		}
+	}
+	spin_unlock_irqrestore(&hw->lock, flags);
+
+	return 0;
+}
+
+static int cam_isp_camss_out_of_sync_reset(struct cam_isp_camss_hw *hw,
+	struct cam_csid_reset_out_of_sync_count_args *args)
+{
+	struct cam_isp_camss_path *path = cam_isp_camss_to_path(hw, args->node_res);
+
+	if (!path)
+		return -EINVAL;
+
+	atomic_set(&path->out_of_sync_cnt, 0);
 
 	return 0;
 }
@@ -1679,22 +1802,19 @@ static int cam_isp_camss_dual_sync(struct cam_isp_camss_hw *hw,
 }
 
 /*
- * Mirrors cam_ife_csid_ver2_rdi_lcr_cfg() without SFE, where only RDI0 of
- * a full CSID feeds the LCR input
+ * Mirrors cam_ife_csid_ver2_rdi_lcr_cfg(). RDI0 of a full CSID feeds the
+ * LCR input, or any sHDR RDI, and an SFE context routes it through the SFE.
  */
 static int cam_isp_camss_csid_lcr(struct cam_isp_camss_hw *hw,
 	struct cam_isp_resource_node *res)
 {
 	struct cam_isp_camss_path *path = cam_isp_camss_to_path(hw, res);
+	enum camss_hw_path p = path ? cam_isp_camss_path_id(hw, path) :
+		CAMSS_HW_PATH_NUM;
 
-	if (hw->sfe_ctx) {
-		CAM_ERR(CAM_ISP, "CSID[%u] LCR through the SFE unsupported",
-			hw->csid_intf.hw_idx);
-		return -EOPNOTSUPP;
-	}
-
-	if (!path || hw->lite ||
-	    cam_isp_camss_path_id(hw, path) != CAMSS_HW_PATH_RDI0) {
+	if (!path || hw->lite || p < CAMSS_HW_PATH_RDI0 ||
+	    p > CAMSS_HW_PATH_RDI2 ||
+	    (p != CAMSS_HW_PATH_RDI0 && !path->cfg.shdr)) {
 		CAM_ERR(CAM_ISP, "CSID[%u] LCR on path %d unsupported",
 			hw->csid_intf.hw_idx, res ? (int)res->res_id : -1);
 		return -EINVAL;
@@ -1711,6 +1831,8 @@ static int cam_isp_camss_csid_lcr(struct cam_isp_camss_hw *hw,
 			hw->csid_intf.hw_idx, res->res_name);
 
 	hw->lcr = true;
+	if (hw->sfe_ctx)
+		hw->lcr_rdis |= BIT(p - CAMSS_HW_PATH_RDI0);
 
 	return 0;
 }
@@ -1724,7 +1846,7 @@ static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 
 	if ((args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE &&
 	     args->input_core_type != CAM_IFE_CSID_INPUT_CORE_SFE_IFE) ||
-	    args->is_sfe_offline || args->is_sfe_fs) {
+	    args->is_sfe_offline) {
 		CAM_ERR(CAM_ISP, "CSID[%u] top input %u sfe offline %u fs %u unsupported",
 			hw->csid_intf.hw_idx, args->input_core_type,
 			args->is_sfe_offline, args->is_sfe_fs);
@@ -1741,6 +1863,7 @@ static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 			return -EINVAL;
 		}
 		route.sfe = args->core_idx;
+		route.lcr_rdis = hw->lcr_rdis;
 	}
 
 	rc = camss_hw_csid_route(hw->pipe, &route);
@@ -1811,6 +1934,10 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 		return cam_isp_camss_discard_cfg(hw, cmd_args);
 	case CAM_ISP_HW_CMD_GET_SET_PRIM_SOF_TS_ADDR:
 		return cam_isp_camss_csid_sof_ts_addr(hw, cmd_args);
+	case CAM_ISP_HW_CMD_CSID_DYNAMIC_SWITCH_UPDATE:
+		return cam_isp_camss_dynamic_switch(hw, cmd_args);
+	case CAM_IFE_CSID_RESET_OUT_OF_SYNC_CNT:
+		return cam_isp_camss_out_of_sync_reset(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 	case CAM_ISP_HW_CMD_DUMP_BUS_INFO:
 	case CAM_ISP_HW_CMD_DUMP_IRQ_DESCRIPTION:
@@ -2612,12 +2739,13 @@ static int cam_isp_camss_cdm_regs(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+#define CAM_ISP_CAMSS_BUF_REGS	(CAM_ISP_CAMSS_PLANES * 2 * CAMSS_HW_WM_MAX_REGS)
+
 /* Mirrors cam_vfe_bus_ver3_update_wm() */
-static int cam_isp_camss_buf_update(struct cam_isp_camss_hw *hw,
-	void *cmd_args, uint32_t arg_size)
+static int cam_isp_camss_buf_regs(struct cam_isp_camss_hw *hw,
+	struct cam_isp_hw_get_cmd_update *args,
+	struct camss_hw_reg regs[CAM_ISP_CAMSS_BUF_REGS])
 {
-	struct cam_isp_hw_get_cmd_update *args = cmd_args;
-	struct camss_hw_reg regs[CAM_ISP_CAMSS_PLANES * 2 * CAMSS_HW_WM_MAX_REGS];
 	struct camss_hw_reg upd[CAMSS_HW_WM_MAX_REGS];
 	struct cam_isp_hw_get_wm_update *wm;
 	struct cam_isp_camss_out *out;
@@ -2626,7 +2754,7 @@ static int cam_isp_camss_buf_update(struct cam_isp_camss_hw *hw,
 	unsigned int i, flags;
 	int n = 0, m;
 
-	if (arg_size != sizeof(*args) || !args->res || !args->wm_update)
+	if (!args->res || !args->wm_update)
 		return -EINVAL;
 
 	out = cam_isp_camss_to_out(hw, args->res);
@@ -2651,7 +2779,8 @@ static int cam_isp_camss_buf_update(struct cam_isp_camss_hw *hw,
 		unsigned int wm_idx = out->port->wm[i];
 
 		w->cfg.frame_header = false;
-		if (wm->frame_header && !wm->fh_enabled) {
+		if (!args->use_scratch_cfg && wm->frame_header &&
+		    !wm->fh_enabled) {
 			if (wm->frame_header & 0xff)
 				CAM_ERR(CAM_ISP,
 					"VFE[%u] out 0x%x frame header 0x%llx not aligned",
@@ -2720,7 +2849,44 @@ static int cam_isp_camss_buf_update(struct cam_isp_camss_hw *hw,
 
 	out->cfg_done = true;
 
-	return cam_isp_camss_cdm_regs(hw, args, regs, n);
+	return n;
+}
+
+static int cam_isp_camss_buf_update(struct cam_isp_camss_hw *hw,
+	void *cmd_args, uint32_t arg_size)
+{
+	struct camss_hw_reg regs[CAM_ISP_CAMSS_BUF_REGS];
+	int n;
+
+	if (arg_size != sizeof(struct cam_isp_hw_get_cmd_update))
+		return -EINVAL;
+
+	n = cam_isp_camss_buf_regs(hw, cmd_args, regs);
+	if (n < 0)
+		return n;
+
+	return cam_isp_camss_cdm_regs(hw, cmd_args, regs, n);
+}
+
+/*
+ * Mirrors cam_vfe_bus_ver3_config_wm(), which points the write masters of
+ * a port at the scratch buffer by AHB outside of any request
+ */
+static int cam_isp_camss_buf_config(struct cam_isp_camss_hw *hw,
+	void *cmd_args, uint32_t arg_size)
+{
+	struct cam_isp_hw_get_cmd_update *args = cmd_args;
+	struct camss_hw_reg regs[CAM_ISP_CAMSS_BUF_REGS];
+	int n;
+
+	if (arg_size != sizeof(*args) || !args->use_scratch_cfg)
+		return -EINVAL;
+
+	n = cam_isp_camss_buf_regs(hw, args, regs);
+	if (n <= 0)
+		return n;
+
+	return camss_hw_write_regs(hw->pipe, CAMSS_HW_IFE, regs, n);
 }
 
 /* Mirrors cam_vfe_bus_ver3_update_hfr() */
@@ -3349,6 +3515,8 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 	}
 	case CAM_ISP_HW_CMD_GET_BUF_UPDATE:
 		return cam_isp_camss_buf_update(hw, cmd_args, arg_size);
+	case CAM_ISP_HW_CMD_BUF_UPDATE:
+		return cam_isp_camss_buf_config(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_GET_HFR_UPDATE:
 		return cam_isp_camss_hfr_update(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_WM_BW_LIMIT_CONFIG:
