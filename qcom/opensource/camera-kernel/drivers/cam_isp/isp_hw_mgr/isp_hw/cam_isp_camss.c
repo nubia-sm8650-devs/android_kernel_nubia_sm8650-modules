@@ -49,6 +49,9 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_FCG_TYPE_REGS	2
 #define CAM_ISP_CAMSS_FCG_REGS		2
 #define CAM_ISP_CAMSS_EPOCH_FACTOR	50
+#define CAM_ISP_CAMSS_DECODE_PAYLOAD	0xF
+#define CAM_ISP_CAMSS_VC_MAX		0x1F
+#define CAM_ISP_CAMSS_DT_MAX		0x3F
 #define CAM_ISP_CAMSS_CSID_TOP_BASE	1
 #define CAM_ISP_CAMSS_VFE_CAMNOC_BASE	1
 #define CAM_ISP_CAMSS_NO_IN_CORE	0xFFFF
@@ -983,7 +986,7 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 {
 	struct cam_isp_in_port_generic_info *in = args->in_port;
 	uint32_t idx = hw->csid_intf.hw_idx;
-	uint32_t phy_sel;
+	uint32_t phy_sel, i;
 
 	if (args->res_type != CAM_ISP_RESOURCE_PIX_PATH ||
 	    cam_isp_camss_res_path(hw, args->res_id) == CAMSS_HW_PATH_NUM) {
@@ -1016,7 +1019,8 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 	}
 
-	if (in->num_valid_vc_dt != 1 ||
+	if (!in->num_valid_vc_dt ||
+	    in->num_valid_vc_dt > CAM_IFE_CSID_MULTI_VC_DT_GRP_MAX ||
 	    (args->sec_evt_config.en_secondary_evt &&
 	     (args->res_id == CAM_IFE_PIX_PATH_RES_IPP ||
 	      args->res_id == CAM_IFE_PIX_PATH_RES_PPP)) ||
@@ -1033,6 +1037,15 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 		return -EOPNOTSUPP;
 	}
 
+	for (i = 0; i < in->num_valid_vc_dt; i++) {
+		if (in->vc[i] > CAM_ISP_CAMSS_VC_MAX ||
+		    in->dt[i] > CAM_ISP_CAMSS_DT_MAX) {
+			CAM_ERR(CAM_ISP, "CSID[%u] path %u vc %u dt 0x%x invalid",
+				idx, args->res_id, in->vc[i], in->dt[i]);
+			return -EINVAL;
+		}
+	}
+
 	return 0;
 }
 
@@ -1046,6 +1059,42 @@ static enum camss_hw_sync cam_isp_camss_sync(enum cam_isp_hw_sync_mode mode)
 	default:
 		return CAMSS_HW_SYNC_NONE;
 	}
+}
+
+static int cam_isp_camss_path_format(struct cam_isp_in_port_generic_info *in,
+	unsigned int grp, bool pix, uint32_t out_format, bool unpack,
+	struct cam_ife_csid_path_format *fmt)
+{
+	if (pix)
+		return cam_ife_csid_get_format_ipp_ppp(in->format[grp], fmt);
+
+	return cam_ife_csid_get_format_rdi(in->format[grp], out_format, fmt,
+		true, unpack);
+}
+
+/* Mirrors cam_ife_csid_ver2_decode_format1_validate() */
+static int cam_isp_camss_multi_vcdt(struct cam_isp_camss_hw *hw,
+	struct camss_hw_path_cfg *cfg, struct cam_isp_in_port_generic_info *in,
+	uint32_t res_id, uint8_t decode_format1)
+{
+	if ((cfg->decode_format == CAM_ISP_CAMSS_DECODE_PAYLOAD ||
+	     decode_format1 == CAM_ISP_CAMSS_DECODE_PAYLOAD ||
+	     (in->vc[0] == in->vc[1] && in->dt[0] == in->dt[1])) &&
+	    cfg->decode_format != decode_format1) {
+		CAM_ERR(CAM_ISP,
+			"CSID[%u] path %u vc %u vc1 %u dt 0x%x dt1 0x%x decode 0x%x decode1 0x%x mismatch",
+			hw->csid_intf.hw_idx, res_id, in->vc[0], in->vc[1],
+			in->dt[0], in->dt[1], cfg->decode_format,
+			decode_format1);
+		return -EINVAL;
+	}
+
+	cfg->multi_vcdt = true;
+	cfg->vc1 = in->vc[1];
+	cfg->dt1 = in->dt[1];
+	cfg->decode_format1 = decode_format1;
+
+	return 0;
 }
 
 /* Mirrors cam_ife_csid_hw_ver2_config_path_data() and hw_cfg() */
@@ -1082,14 +1131,10 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	else
 		out_format = CAM_FORMAT_BASE;
 
-	if (ipp || ppp) {
-		*unpack = false;
-		rc = cam_ife_csid_get_format_ipp_ppp(in->format[0], &fmt);
-	} else {
-		*unpack = cam_isp_camss_need_unpack(hw, args->res_id, out_format);
-		rc = cam_ife_csid_get_format_rdi(in->format[0], out_format, &fmt,
-			true, *unpack);
-	}
+	*unpack = !ipp && !ppp &&
+		cam_isp_camss_need_unpack(hw, args->res_id, out_format);
+	rc = cam_isp_camss_path_format(in, CAM_IFE_CSID_MULTI_VC_DT_GRP_0,
+		ipp || ppp, out_format, *unpack, &fmt);
 	if (rc)
 		return rc;
 
@@ -1097,6 +1142,20 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	cfg->vc = in->vc[0];
 	cfg->dt = in->dt[0];
 	cfg->decode_format = fmt.decode_fmt;
+
+	if (in->num_valid_vc_dt > CAM_IFE_CSID_MULTI_VC_DT_GRP_1) {
+		struct cam_ife_csid_path_format fmt1;
+
+		rc = cam_isp_camss_path_format(in, CAM_IFE_CSID_MULTI_VC_DT_GRP_1,
+			ipp || ppp, out_format, *unpack, &fmt1);
+		if (rc)
+			return rc;
+
+		rc = cam_isp_camss_multi_vcdt(hw, cfg, in, args->res_id,
+			fmt1.decode_fmt);
+		if (rc)
+			return rc;
+	}
 	cfg->crop = args->crop_enable;
 	cfg->drop = args->drop_enable;
 	if (ipp) {
@@ -1190,6 +1249,16 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 		return rc;
 	path->cfg.cid = path->cid;
 
+	if (hw->cid_data[path->cid].num_vc_dt != args->in_port->num_valid_vc_dt) {
+		CAM_ERR(CAM_ISP, "CSID[%u] path %u shares cid %u across %u and %u VC/DT pairs",
+			hw->csid_intf.hw_idx, args->res_id, path->cid,
+			hw->cid_data[path->cid].num_vc_dt,
+			args->in_port->num_valid_vc_dt);
+		cam_ife_csid_cid_release(&hw->cid_data[path->cid],
+			hw->csid_intf.hw_idx, path->cid);
+		return -EINVAL;
+	}
+
 	if (!hw->pipe) {
 		pipe = camss_hw_claim(hw->camss, hw->csid_intf.hw_idx,
 			&cam_isp_camss_ops, hw);
@@ -1224,10 +1293,11 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 	args->buf_done_controller = hw->sfe_done_ctrl;
 
 	CAM_DBG(CAM_ISP,
-		"CSID[%u] path %u vc %u dt 0x%x cid %u decode 0x%x plain %u pack %u unpack %u",
+		"CSID[%u] path %u vc %u dt 0x%x cid %u decode 0x%x plain %u pack %u unpack %u multi %u vc1 %u dt1 0x%x decode1 0x%x",
 		hw->csid_intf.hw_idx, args->res_id, path->cfg.vc, path->cfg.dt,
 		path->cid, path->cfg.decode_format, path->cfg.plain_format,
-		path->cfg.packing_mipi, unpack);
+		path->cfg.packing_mipi, unpack, path->cfg.multi_vcdt,
+		path->cfg.vc1, path->cfg.dt1, path->cfg.decode_format1);
 
 	return 0;
 }
