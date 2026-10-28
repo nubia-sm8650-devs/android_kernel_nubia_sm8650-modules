@@ -278,6 +278,7 @@ struct cam_isp_camss_hw {
 	bool mup;
 
 	bool sfe_ctx;
+	bool offline;
 	int sfe;
 	void *sfe_done_ctrl;
 	u32 sfe_done_regs[3];
@@ -991,7 +992,21 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 	}
 
-	if (!in || cam_ife_csid_check_in_port_args(args, idx))
+	if (!in)
+		return -EINVAL;
+
+	/* Mirrors cam_ife_csid_ver2_in_port_validate(), offline has no receiver */
+	if (args->is_offline) {
+		if (hw->lite || args->res_id != CAM_IFE_PIX_PATH_RES_RDI_0 ||
+		    args->sfe_inline_shdr || args->sec_evt_config.en_secondary_evt) {
+			CAM_ERR(CAM_ISP, "CSID[%u] offline path %u unsupported",
+				idx, args->res_id);
+			return -EOPNOTSUPP;
+		}
+		return 0;
+	}
+
+	if (cam_ife_csid_check_in_port_args(args, idx))
 		return -EINVAL;
 
 	phy_sel = in->res_type & 0xFF;
@@ -1007,13 +1022,13 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 	      args->res_id == CAM_IFE_PIX_PATH_RES_PPP)) ||
 	    (args->sfe_inline_shdr && (!args->sfe_en ||
 	     args->res_id > CAM_IFE_PIX_PATH_RES_RDI_2)) ||
-	    args->is_offline || (args->sfe_en && hw->lite) ||
+	    (args->sfe_en && hw->lite) ||
 	    (args->out_port && args->out_port->secure_mode)) {
 		CAM_ERR(CAM_ISP,
-			"CSID[%u] path %u vc_dt %u sec_evt %u shdr %u offline %u sfe %u secure %u unsupported",
+			"CSID[%u] path %u vc_dt %u sec_evt %u shdr %u sfe %u secure %u unsupported",
 			idx, args->res_id, in->num_valid_vc_dt,
 			args->sec_evt_config.en_secondary_evt,
-			args->sfe_inline_shdr, args->is_offline, args->sfe_en,
+			args->sfe_inline_shdr, args->sfe_en,
 			args->out_port ? args->out_port->secure_mode : 0);
 		return -EOPNOTSUPP;
 	}
@@ -1045,6 +1060,20 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	bool ipp = args->res_id == CAM_IFE_PIX_PATH_RES_IPP;
 	bool ppp = args->res_id == CAM_IFE_PIX_PATH_RES_PPP;
 	int rc;
+
+	if (args->is_offline) {
+		memset(cfg, 0, sizeof(*cfg));
+		cfg->offline = true;
+		*unpack = false;
+		path->start_line = 0;
+		path->end_line = 0;
+		path->binned = false;
+		path->unpack_msb = false;
+		path->handle_camif_irq = args->handle_camif_irq;
+		path->sec_evt = 0;
+		atomic_set(&path->out_of_sync_cnt, 0);
+		return 0;
+	}
 
 	if (args->out_port)
 		out_format = args->out_port->format;
@@ -1183,6 +1212,7 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 
 	hw->rx_cnt++;
 	hw->sfe_ctx |= args->sfe_en;
+	hw->offline |= args->is_offline;
 	set_bit(p, &hw->path_mask);
 	path->node.cdm_ops = args->cdm_ops;
 	cam_isp_camss_set_state(hw, &path->node,
@@ -1262,6 +1292,7 @@ static int cam_isp_camss_csid_release(void *hw_priv,
 	hw->rx_enabled = false;
 	WRITE_ONCE(hw->bus_err_on, false);
 	hw->sfe_ctx = false;
+	hw->offline = false;
 	hw->sfe = -1;
 	hw->mup = false;
 
@@ -1310,7 +1341,7 @@ static int cam_isp_camss_path_resume(struct cam_isp_camss_hw *hw,
 {
 	enum camss_hw_path p = cam_isp_camss_path_id(hw, path);
 
-	if (path->cfg.sync == CAMSS_HW_SYNC_SLAVE)
+	if (path->cfg.sync == CAMSS_HW_SYNC_SLAVE || path->cfg.offline)
 		return 0;
 
 	if (path->discarding) {
@@ -1366,7 +1397,7 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 		p = cam_isp_camss_path_id(hw, path);
 		cam_isp_camss_path_events(path, p);
 
-		path->cfg.lcr = hw->lcr &&
+		path->cfg.lcr = hw->lcr && !path->cfg.offline &&
 			(p == CAMSS_HW_PATH_RDI0 || p == CAMSS_HW_PATH_PPP);
 		if (hw->lcr && p == CAMSS_HW_PATH_PPP) {
 			path->cfg.crop = true;
@@ -1389,7 +1420,7 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 	if (!args->is_internal_start && rup_paths)
 		camss_hw_rup(pipe, rup_paths, hw->mup);
 
-	if (!hw->rx_enabled) {
+	if (!hw->rx_enabled && !hw->offline) {
 		hw->rx.vc_full_width =
 			cam_ife_csid_is_vc_full_width(hw->cid_data) == 1;
 		rc = camss_hw_csid_rx(pipe, &hw->rx);
@@ -1844,9 +1875,8 @@ static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 	struct camss_hw_csid_route route = { .sfe = -1, .vfe_out = true };
 	int rc;
 
-	if ((args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE &&
-	     args->input_core_type != CAM_IFE_CSID_INPUT_CORE_SFE_IFE) ||
-	    args->is_sfe_offline) {
+	if (args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE &&
+	    args->input_core_type != CAM_IFE_CSID_INPUT_CORE_SFE_IFE) {
 		CAM_ERR(CAM_ISP, "CSID[%u] top input %u sfe offline %u fs %u unsupported",
 			hw->csid_intf.hw_idx, args->input_core_type,
 			args->is_sfe_offline, args->is_sfe_fs);
@@ -1862,8 +1892,19 @@ static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 				hw->csid_intf.hw_idx, args->core_idx);
 			return -EINVAL;
 		}
+		if (args->is_sfe_offline &&
+		    args->core_idx != hw->csid_intf.hw_idx) {
+			CAM_ERR(CAM_ISP, "CSID[%u] offline SFE %u, the VFE follows the CSID",
+				hw->csid_intf.hw_idx, args->core_idx);
+			return -EINVAL;
+		}
 		route.sfe = args->core_idx;
 		route.lcr_rdis = hw->lcr_rdis;
+		route.sfe_offline = args->is_sfe_offline;
+	} else if (args->is_sfe_offline) {
+		CAM_ERR(CAM_ISP, "CSID[%u] SFE offline without an SFE",
+			hw->csid_intf.hw_idx);
+		return -EINVAL;
 	}
 
 	rc = camss_hw_csid_route(hw->pipe, &route);
@@ -1893,6 +1934,40 @@ static int cam_isp_camss_csid_sof_ts_addr(struct cam_isp_camss_hw *hw,
 
 	args->curr0_ts_addr = NULL;
 	args->curr1_ts_addr = NULL;
+
+	return 0;
+}
+
+/* Mirrors cam_ife_csid_ver2_program_offline_go_cmd() */
+static int cam_isp_camss_offline_go(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_offline_cmd_update_args *args, uint32_t arg_size)
+{
+	struct cam_cdm_utils_ops *cdm_util_ops;
+	struct camss_hw_reg reg;
+	uint32_t size;
+	int rc;
+
+	if (arg_size != sizeof(*args) || !args->res || !hw->pipe)
+		return -EINVAL;
+
+	cdm_util_ops = args->res->cdm_ops;
+	if (!cdm_util_ops)
+		return -EINVAL;
+
+	size = cdm_util_ops->cdm_required_size_reg_random(1);
+	if ((size * 4) > args->cmd.size) {
+		CAM_ERR(CAM_ISP, "CSID[%u] offline cmd buf %u too small",
+			hw->csid_intf.hw_idx, args->cmd.size);
+		return -EINVAL;
+	}
+
+	rc = camss_hw_csid_offline_go_reg(hw->pipe, &reg);
+	if (rc)
+		return rc;
+
+	cdm_util_ops->cdm_write_regrandom(args->cmd.cmd_buf_addr, 1,
+		(uint32_t *)&reg);
+	args->cmd.used_bytes = size * 4;
 
 	return 0;
 }
@@ -1936,6 +2011,8 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 		return cam_isp_camss_csid_sof_ts_addr(hw, cmd_args);
 	case CAM_ISP_HW_CMD_CSID_DYNAMIC_SWITCH_UPDATE:
 		return cam_isp_camss_dynamic_switch(hw, cmd_args);
+	case CAM_IFE_CSID_PROGRAM_OFFLINE_CMD:
+		return cam_isp_camss_offline_go(hw, cmd_args, arg_size);
 	case CAM_IFE_CSID_RESET_OUT_OF_SYNC_CNT:
 		return cam_isp_camss_out_of_sync_reset(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
@@ -2177,6 +2254,8 @@ static int cam_isp_camss_vfe_in_reserve(struct cam_isp_camss_hw *hw,
 	struct cam_vfe_hw_vfe_in_acquire_args *acq = &args->vfe_in;
 	struct cam_isp_in_port_generic_info *port = acq->in_port;
 	struct cam_isp_camss_in *in;
+	unsigned long flags;
+	void *owner;
 
 	in = cam_isp_camss_res_in(hw, acq->res_id);
 	if (!in) {
@@ -2186,6 +2265,16 @@ static int cam_isp_camss_vfe_in_reserve(struct cam_isp_camss_hw *hw,
 	}
 
 	if (in->node.res_state != CAM_ISP_RESOURCE_STATE_AVAILABLE)
+		return -EBUSY;
+
+	/*
+	 * The VFE belongs to the context that claimed its CSID. The hw manager
+	 * tries every VFE for the offline CAMIF, after the offline CSID.
+	 */
+	spin_lock_irqsave(&hw->lock, flags);
+	owner = hw->pipe ? hw->csid_event_cb_priv : NULL;
+	spin_unlock_irqrestore(&hw->lock, flags);
+	if ((owner && owner != args->priv) || (acq->is_offline && !owner))
 		return -EBUSY;
 
 	if (acq->res_id == CAM_ISP_HW_VFE_IN_CAMIF) {
