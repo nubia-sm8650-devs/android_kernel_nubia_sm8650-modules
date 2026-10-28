@@ -1148,8 +1148,9 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 	case CAM_ISP_HW_CMD_INIT_CONFIG_UPDATE:
 		return cam_isp_camss_init_config(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_CSID_QCFA_SUPPORTED:
-		*((bool *)cmd_args) = false;
-		return 0;
+		CAM_ERR(CAM_ISP, "CSID[%u] QCFA binning update unsupported",
+			hw->csid_intf.hw_idx);
+		return -EINVAL;
 	case CAM_ISP_HW_CMD_QUERY_REGSPACE_DATA:
 		*((struct cam_hw_soc_info **)cmd_args) = &hw->csid_soc_info;
 		return 0;
