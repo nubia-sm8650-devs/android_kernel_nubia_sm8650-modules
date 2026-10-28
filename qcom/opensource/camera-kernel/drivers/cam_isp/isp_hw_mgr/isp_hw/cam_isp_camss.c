@@ -2572,6 +2572,8 @@ static int cam_isp_camss_vfe_reserve(void *hw_priv, void *reserve_args,
 		return cam_isp_camss_vfe_in_reserve(hw, args);
 	case CAM_ISP_RESOURCE_VFE_OUT:
 		return cam_isp_camss_vfe_out_reserve(hw, args);
+	case CAM_ISP_RESOURCE_VFE_BUS_RD:
+		return -ENODEV;
 	default:
 		CAM_ERR(CAM_ISP, "VFE[%u] rsrc_type %u unsupported",
 			hw->csid_intf.hw_idx, args->rsrc_type);
