@@ -1001,7 +1001,7 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 	/* Mirrors cam_ife_csid_ver2_in_port_validate(), offline has no receiver */
 	if (args->is_offline) {
 		if (hw->lite || args->res_id != CAM_IFE_PIX_PATH_RES_RDI_0 ||
-		    args->sfe_inline_shdr || args->sec_evt_config.en_secondary_evt) {
+		    args->sfe_inline_shdr) {
 			CAM_ERR(CAM_ISP, "CSID[%u] offline path %u unsupported",
 				idx, args->res_id);
 			return -EOPNOTSUPP;
@@ -1021,17 +1021,13 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 
 	if (!in->num_valid_vc_dt ||
 	    in->num_valid_vc_dt > CAM_IFE_CSID_MULTI_VC_DT_GRP_MAX ||
-	    (args->sec_evt_config.en_secondary_evt &&
-	     (args->res_id == CAM_IFE_PIX_PATH_RES_IPP ||
-	      args->res_id == CAM_IFE_PIX_PATH_RES_PPP)) ||
 	    (args->sfe_inline_shdr && (!args->sfe_en ||
 	     args->res_id > CAM_IFE_PIX_PATH_RES_RDI_2)) ||
 	    (args->sfe_en && hw->lite) ||
 	    (args->out_port && args->out_port->secure_mode)) {
 		CAM_ERR(CAM_ISP,
-			"CSID[%u] path %u vc_dt %u sec_evt %u shdr %u sfe %u secure %u unsupported",
+			"CSID[%u] path %u vc_dt %u shdr %u sfe %u secure %u unsupported",
 			idx, args->res_id, in->num_valid_vc_dt,
-			args->sec_evt_config.en_secondary_evt,
 			args->sfe_inline_shdr, args->sfe_en,
 			args->out_port ? args->out_port->secure_mode : 0);
 		return -EOPNOTSUPP;
@@ -1119,7 +1115,8 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 		path->binned = false;
 		path->unpack_msb = false;
 		path->handle_camif_irq = args->handle_camif_irq;
-		path->sec_evt = 0;
+		path->sec_evt = args->sec_evt_config.en_secondary_evt ?
+			args->sec_evt_config.evt_type : 0;
 		atomic_set(&path->out_of_sync_cnt, 0);
 		return 0;
 	}
@@ -1178,7 +1175,7 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	path->binned = in->horizontal_bin || in->qcfa_bin;
 	path->unpack_msb = *unpack;
 	path->handle_camif_irq = args->handle_camif_irq;
-	path->sec_evt = args->sec_evt_config.en_secondary_evt ?
+	path->sec_evt = !ipp && !ppp && args->sec_evt_config.en_secondary_evt ?
 		args->sec_evt_config.evt_type : 0;
 	atomic_set(&path->out_of_sync_cnt, 0);
 	cfg->shdr = args->sfe_inline_shdr;
