@@ -186,6 +186,22 @@ struct cam_soc_gpio_data {
 	uint8_t cam_gpio_req_tbl_size;
 };
 
+struct cam_hw_soc_info;
+
+/**
+ * struct cam_soc_reg_ops:  Register access for register spaces without a CPU
+ *                          mapping
+ *
+ * @read:                   Read the register at an offset of a register space
+ * @write:                  Write the register at an offset of a register space
+ */
+struct cam_soc_reg_ops {
+	uint32_t (*read)(struct cam_hw_soc_info *soc_info, uint32_t base_index,
+		uint32_t offset);
+	int (*write)(struct cam_hw_soc_info *soc_info, uint32_t base_index,
+		uint32_t offset, uint32_t data);
+};
+
 /**
  * struct cam_hw_soc_info:  Soc information pertaining to specific instance of
  *                          Camera hardware driver module
@@ -262,6 +278,7 @@ struct cam_soc_gpio_data {
  * @clk_control:            Enable/disable clk rate control through debugfs
  * @cam_cx_ipeak_enable     cx-ipeak enable/disable flag
  * @cam_cx_ipeak_bit        cx-ipeak mask for driver
+ * @reg_ops:                Register access for register spaces with no mem_base
  * @soc_private:            Soc private data
  */
 struct cam_hw_soc_info {
@@ -335,6 +352,7 @@ struct cam_hw_soc_info {
 	bool                            cam_cx_ipeak_enable;
 	int32_t                         cam_cx_ipeak_bit;
 
+	const struct cam_soc_reg_ops   *reg_ops;
 	void                           *soc_private;
 };
 
@@ -748,6 +766,9 @@ static inline int cam_soc_util_w(struct cam_hw_soc_info *soc_info,
 	uint32_t base_index, uint32_t offset, uint32_t data)
 {
 	if (!CAM_SOC_GET_REG_MAP_START(soc_info, base_index)) {
+		if (soc_info && soc_info->reg_ops)
+			return soc_info->reg_ops->write(soc_info,
+				base_index, offset, data);
 		CAM_ERR(CAM_UTIL, "No valid mapped starting address found");
 		return -EINVAL;
 	}
@@ -774,6 +795,9 @@ static inline int cam_soc_util_w_mb(struct cam_hw_soc_info *soc_info,
 	uint32_t base_index, uint32_t offset, uint32_t data)
 {
 	if (!CAM_SOC_GET_REG_MAP_START(soc_info, base_index)) {
+		if (soc_info && soc_info->reg_ops)
+			return soc_info->reg_ops->write(soc_info,
+				base_index, offset, data);
 		CAM_ERR(CAM_UTIL, "No valid mapped starting address found");
 		return -EINVAL;
 	}
@@ -796,6 +820,9 @@ static inline uint32_t cam_soc_util_r(struct cam_hw_soc_info *soc_info,
 	uint32_t base_index, uint32_t offset)
 {
 	if (!CAM_SOC_GET_REG_MAP_START(soc_info, base_index)) {
+		if (soc_info && soc_info->reg_ops)
+			return soc_info->reg_ops->read(soc_info,
+				base_index, offset);
 		CAM_ERR(CAM_UTIL, "No valid mapped starting address found");
 		return 0;
 	}
@@ -821,6 +848,9 @@ static inline uint32_t cam_soc_util_r_mb(struct cam_hw_soc_info *soc_info,
 	uint32_t base_index, uint32_t offset)
 {
 	if (!CAM_SOC_GET_REG_MAP_START(soc_info, base_index)) {
+		if (soc_info && soc_info->reg_ops)
+			return soc_info->reg_ops->read(soc_info,
+				base_index, offset);
 		CAM_ERR(CAM_UTIL, "No valid mapped starting address found");
 		return 0;
 	}
