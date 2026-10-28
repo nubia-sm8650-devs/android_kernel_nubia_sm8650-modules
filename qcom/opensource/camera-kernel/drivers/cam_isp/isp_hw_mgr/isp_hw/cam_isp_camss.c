@@ -44,6 +44,8 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_PACK_ALIGN_SHIFT	5
 #define CAM_ISP_CAMSS_UBWC_COMP_EN	BIT(1)
 #define CAM_ISP_CAMSS_BUS_IMAGE_SIZE	BIT(31)
+#define CAM_ISP_CAMSS_FCG_TYPE_REGS	2
+#define CAM_ISP_CAMSS_FCG_REGS		2
 #define CAM_ISP_CAMSS_EPOCH_FACTOR	50
 #define CAM_ISP_CAMSS_CSID_TOP_BASE	1
 #define CAM_ISP_CAMSS_VFE_CAMNOC_BASE	1
@@ -2751,6 +2753,102 @@ static int cam_isp_camss_path_port_map(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+/*
+ * Mirrors cam_vfe_top_fcg_config() for vfe880_fcg_module_info: phase only,
+ * channel 0 only, two registers per type and room for two writes
+ */
+static int cam_isp_camss_fcg(struct cam_isp_camss_hw *hw, void *cmd_args,
+	uint32_t arg_size)
+{
+	struct cam_isp_hw_fcg_cmd *cmd = cmd_args;
+	struct cam_isp_ch_ctx_fcg_config_internal *ch;
+	struct cam_isp_predict_fcg_config_internal *pr;
+	struct cam_isp_fcg_config_internal *fcg;
+	struct cam_isp_hw_fcg_update *upd;
+	struct cam_cdm_utils_ops *cdm;
+	struct camss_hw_reg regs[CAM_ISP_CAMSS_FCG_REGS];
+	unsigned int i, n = 0;
+	uint32_t size;
+	int m;
+
+	if (arg_size != sizeof(*cmd) || !cmd->res || !cmd->res->cdm_ops)
+		return -EINVAL;
+
+	cdm = cmd->res->cdm_ops;
+	if (cmd->get_size_flag) {
+		struct cam_isp_hw_fcg_get_size *get = &cmd->u.fcg_get_size;
+
+		get->fcg_supported = !hw->lite;
+		if (hw->lite)
+			return 0;
+
+		if (!get->num_types) {
+			CAM_ERR(CAM_ISP, "VFE[%u] FCG with no types",
+				hw->csid_intf.hw_idx);
+			return -EINVAL;
+		}
+
+		get->kmd_size = cdm->cdm_required_size_reg_random(
+			get->num_types * CAM_ISP_CAMSS_FCG_TYPE_REGS);
+		return 0;
+	}
+
+	upd = &cmd->u.fcg_update;
+	fcg = upd->data;
+	if (hw->lite || !hw->pipe || !fcg || !upd->prediction_idx ||
+	    upd->prediction_idx > CAM_ISP_MAX_FCG_PREDICTIONS ||
+	    fcg->num_ch_ctx > CAM_ISP_MAX_FCG_CH_CTXS) {
+		CAM_ERR(CAM_ISP, "VFE[%u] FCG prediction %u invalid",
+			hw->csid_intf.hw_idx, upd->prediction_idx);
+		return -EINVAL;
+	}
+
+	for (i = 0; i < fcg->num_ch_ctx; i++) {
+		if (n >= ARRAY_SIZE(regs)) {
+			CAM_ERR(CAM_ISP, "VFE[%u] FCG channel %u exceeds %zu writes",
+				hw->csid_intf.hw_idx, i, ARRAY_SIZE(regs));
+			return -ENOMEM;
+		}
+
+		ch = &fcg->ch_ctx_fcg_configs[i];
+		if (!(ch->fcg_enable_mask & CAM_ISP_FCG_ENABLE_PHASE))
+			continue;
+
+		if (ch->fcg_ch_ctx_id != CAM_ISP_MULTI_CTXT0_MASK) {
+			CAM_ERR(CAM_ISP, "VFE[%u] FCG channel 0x%x unsupported",
+				hw->csid_intf.hw_idx, ch->fcg_ch_ctx_id);
+			return -EINVAL;
+		}
+
+		pr = &ch->predicted_fcg_configs[upd->prediction_idx - 1];
+		m = camss_hw_vfe_fcg_phase_regs(hw->pipe, pr->phase_index_r,
+			pr->phase_index_g, pr->phase_index_b, &regs[n]);
+		if (m < 0)
+			return m;
+		n += m;
+	}
+
+	if (!n) {
+		CAM_WARN(CAM_ISP, "VFE[%u] FCG config writes nothing",
+			hw->csid_intf.hw_idx);
+		return 0;
+	}
+
+	size = cdm->cdm_required_size_reg_random(n);
+	if (size * 4 != upd->cmd_size) {
+		CAM_ERR(CAM_ISP, "VFE[%u] FCG buf size %u, expected %u",
+			hw->csid_intf.hw_idx, upd->cmd_size, size * 4);
+		return -ENOMEM;
+	}
+
+	for (i = 0; i < n; i++)
+		regs[i].offset += hw->vfe_cdm_shift;
+	cdm->cdm_write_regrandom((uint32_t *)upd->cmd_buf_addr, n,
+		(uint32_t *)regs);
+
+	return 0;
+}
+
 /* Mirrors cam_vfe_top_ver4_pdaf_lcr_config(), the lite VFE has no LCR */
 static int cam_isp_camss_vfe_lcr(struct cam_isp_camss_hw *hw,
 	void *cmd_args, uint32_t arg_size)
@@ -2992,6 +3090,8 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 		return cam_isp_camss_vfe_init_config(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_RDI_LCR_CFG:
 		return cam_isp_camss_vfe_lcr(hw, cmd_args, arg_size);
+	case CAM_ISP_HW_CMD_FCG_CONFIG:
+		return cam_isp_camss_fcg(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 		return cam_isp_camss_vfe_overflow(hw, cmd_args);
 	default:
