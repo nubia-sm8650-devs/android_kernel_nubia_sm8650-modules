@@ -22,6 +22,7 @@
 #include "cam_ife_csid_hw_intf.h"
 #include "cam_ife_csid_hw_ver2.h"
 #include "cam_isp_hw.h"
+#include "cam_irq_controller.h"
 #include "cam_vfe_hw_intf.h"
 #include "cam_cpas_api.h"
 #include "cam_vfe_soc.h"
@@ -50,6 +51,9 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_EPOCH_FACTOR	50
 #define CAM_ISP_CAMSS_CSID_TOP_BASE	1
 #define CAM_ISP_CAMSS_VFE_CAMNOC_BASE	1
+#define CAM_ISP_CAMSS_NO_IN_CORE	0xFFFF
+/* CSID buf done bit of SFE line 0, comp_done_mask in cam_sfe880.h */
+#define CAM_ISP_CAMSS_SFE_DONE_SHIFT	17
 
 #define CAM_ISP_CAMSS_RX_LANE_OVERFLOW	(IFE_CSID_VER2_RX_LANE0_FIFO_OVERFLOW | \
 					 IFE_CSID_VER2_RX_LANE1_FIFO_OVERFLOW | \
@@ -266,6 +270,11 @@ struct cam_isp_camss_hw {
 	bool binning;
 	bool lcr;
 
+	bool sfe_ctx;
+	int sfe;
+	void *sfe_done_ctrl;
+	u32 sfe_done_regs[3];
+
 	struct cam_isp_camss_in vfe_in[CAM_ISP_CAMSS_IN_MAX];
 	enum camss_hw_path vfe_ts_path;
 	enum cam_isp_camss_fsm vfe_fsm;
@@ -293,6 +302,23 @@ struct cam_isp_camss_hw {
 };
 
 static struct cam_isp_camss_hw cam_isp_camss_hw[CAM_ISP_CAMSS_NUM_HW];
+
+/*
+ * The SFE bus subscribes its completions on the CSID buf done controller.
+ * CAMSS owns that register, so the controller runs over @sfe_done_regs,
+ * which hold mask, clear and status in this order.
+ */
+static struct cam_irq_register_set cam_isp_camss_sfe_done_set = {
+	.mask_reg_offset = 0x0,
+	.clear_reg_offset = 0x4,
+	.status_reg_offset = 0x8,
+};
+
+static struct cam_irq_controller_reg_info cam_isp_camss_sfe_done_info = {
+	.num_registers = 1,
+	.irq_reg_set = &cam_isp_camss_sfe_done_set,
+	.clear_all_bitmask = 0xFFFFFFFF,
+};
 static uint64_t cam_isp_camss_qtime_to_boottime;
 
 struct cam_isp_camss_level {
@@ -652,6 +678,7 @@ static void cam_isp_camss_error(void *priv, enum camss_hw_err_src src,
 	info.res_type = CAM_ISP_RESOURCE_PIX_PATH;
 	info.res_id = res ? res->res_id : 0;
 	info.reg_val = status;
+	info.in_core_idx = hw->sfe >= 0 ? hw->sfe : CAM_ISP_CAMSS_NO_IN_CORE;
 	info.event_data = &err;
 
 	cb(cb_priv, CAM_ISP_HW_EVENT_ERROR, &info);
@@ -750,6 +777,24 @@ static void cam_isp_camss_vfe_error(void *priv,
 	}
 }
 
+/*
+ * The SFE bus top half runs from the CSID buf done interrupt in stock, and
+ * shares its locks with the SFE interrupt, so keep interrupts off
+ */
+static void cam_isp_camss_sfe_done(void *priv, u32 lines, u64 boot_ns)
+{
+	struct cam_isp_camss_hw *hw = priv;
+	unsigned long flags;
+
+	if (!hw->sfe_done_ctrl)
+		return;
+
+	local_irq_save(flags);
+	WRITE_ONCE(hw->sfe_done_regs[2], lines << CAM_ISP_CAMSS_SFE_DONE_SHIFT);
+	cam_irq_controller_handle_irq(0, hw->sfe_done_ctrl, CAM_IRQ_EVT_GROUP_0);
+	local_irq_restore(flags);
+}
+
 static void cam_isp_camss_vfe_frame_event(struct cam_isp_camss_hw *hw,
 	struct cam_isp_camss_in *camif, enum cam_isp_hw_event_type evt,
 	u64 sof_ns, u64 boot_ns)
@@ -828,6 +873,7 @@ static const struct camss_hw_ops cam_isp_camss_ops = {
 	.eof = cam_isp_camss_eof,
 	.rup_done = cam_isp_camss_rup_done,
 	.buf_done = cam_isp_camss_buf_done,
+	.sfe_done = cam_isp_camss_sfe_done,
 	.error = cam_isp_camss_error,
 	.vfe_error = cam_isp_camss_vfe_error,
 	.vfe_frame = cam_isp_camss_vfe_frame,
@@ -845,13 +891,13 @@ static int cam_isp_camss_csid_get_caps(void *hw_priv,
 	caps->major_version = 6;
 	caps->minor_version = 8;
 	caps->version_incr = 0;
-	caps->sfe_ipp_input_rdi_res = 0;
+	caps->sfe_ipp_input_rdi_res = hw->lite ? 0 : BIT(CAM_IFE_PIX_PATH_RES_RDI_0);
 	caps->is_lite = hw->lite;
 	caps->global_reset_en = false;
 	caps->rup_en = true;
 	caps->only_master_rup = true;
 	caps->camif_irq_support = true;
-	caps->is_ife_sfe_mapped = false;
+	caps->is_ife_sfe_mapped = true;
 
 	return 0;
 }
@@ -902,7 +948,7 @@ static int cam_isp_camss_check_reserve(struct cam_isp_camss_hw *hw,
 
 	if (in->num_valid_vc_dt != 1 || in->dynamic_sensor_switch_en ||
 	    args->sec_evt_config.en_secondary_evt || args->sfe_inline_shdr ||
-	    args->is_offline || args->sfe_en ||
+	    args->is_offline || (args->sfe_en && hw->lite) ||
 	    (args->out_port && args->out_port->secure_mode)) {
 		CAM_ERR(CAM_ISP,
 			"CSID[%u] path %u vc_dt %u switch %u sec_evt %u shdr %u offline %u sfe %u secure %u unsupported",
@@ -1073,6 +1119,7 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 	}
 
 	hw->rx_cnt++;
+	hw->sfe_ctx |= args->sfe_en;
 	set_bit(p, &hw->path_mask);
 	path->node.cdm_ops = args->cdm_ops;
 	cam_isp_camss_set_state(hw, &path->node,
@@ -1081,7 +1128,7 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 	args->node_res = &path->node;
 	args->use_wm_pack = unpack;
 	args->need_top_cfg = !hw->lite;
-	args->buf_done_controller = NULL;
+	args->buf_done_controller = hw->sfe_done_ctrl;
 
 	CAM_DBG(CAM_ISP,
 		"CSID[%u] path %u vc %u dt 0x%x cid %u decode 0x%x plain %u pack %u unpack %u",
@@ -1149,6 +1196,8 @@ static int cam_isp_camss_csid_release(void *hw_priv,
 
 	hw->rx_enabled = false;
 	WRITE_ONCE(hw->bus_err_on, false);
+	hw->sfe_ctx = false;
+	hw->sfe = -1;
 
 	return 0;
 }
@@ -1223,6 +1272,13 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 
 	if (arg_size != sizeof(*args) || !args->num_res || !pipe)
 		return -EINVAL;
+
+	if (hw->sfe >= 0) {
+		rc = camss_hw_sfe_done_enable(pipe,
+			GENMASK(CAMSS_HW_SFE_DONE_NUM - 1, 0));
+		if (rc)
+			return rc;
+	}
 
 	/* cam_ife_csid_ver2_program_top() pairs the CSIDs at every init_hw */
 	if (!hw->lite) {
@@ -1631,6 +1687,12 @@ static int cam_isp_camss_csid_lcr(struct cam_isp_camss_hw *hw,
 {
 	struct cam_isp_camss_path *path = cam_isp_camss_to_path(hw, res);
 
+	if (hw->sfe_ctx) {
+		CAM_ERR(CAM_ISP, "CSID[%u] LCR through the SFE unsupported",
+			hw->csid_intf.hw_idx);
+		return -EOPNOTSUPP;
+	}
+
 	if (!path || hw->lite ||
 	    cam_isp_camss_path_id(hw, path) != CAMSS_HW_PATH_RDI0) {
 		CAM_ERR(CAM_ISP, "CSID[%u] LCR on path %d unsupported",
@@ -1653,17 +1715,42 @@ static int cam_isp_camss_csid_lcr(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
-/* The CSID wrapper already routes a full CSID to its IFE, without SFE */
+/* Mirrors cam_ife_csid_ver2_top_cfg() and cam_ife_csid_ver2_program_top() */
 static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 	struct cam_ife_csid_top_config_args *args)
 {
-	if (args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE ||
+	struct camss_hw_csid_route route = { .sfe = -1, .vfe_out = true };
+	int rc;
+
+	if ((args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE &&
+	     args->input_core_type != CAM_IFE_CSID_INPUT_CORE_SFE_IFE) ||
 	    args->is_sfe_offline || args->is_sfe_fs) {
 		CAM_ERR(CAM_ISP, "CSID[%u] top input %u sfe offline %u fs %u unsupported",
 			hw->csid_intf.hw_idx, args->input_core_type,
 			args->is_sfe_offline, args->is_sfe_fs);
 		return -EOPNOTSUPP;
 	}
+
+	if (!hw->pipe)
+		return -EINVAL;
+
+	if (args->input_core_type == CAM_IFE_CSID_INPUT_CORE_SFE_IFE) {
+		if (args->core_idx >= CAM_ISP_CAMSS_NUM_FULL) {
+			CAM_ERR(CAM_ISP, "CSID[%u] SFE %u invalid",
+				hw->csid_intf.hw_idx, args->core_idx);
+			return -EINVAL;
+		}
+		route.sfe = args->core_idx;
+	}
+
+	rc = camss_hw_csid_route(hw->pipe, &route);
+	if (rc) {
+		CAM_ERR(CAM_ISP, "CSID[%u] route to SFE %d failed rc %d",
+			hw->csid_intf.hw_idx, route.sfe, rc);
+		return rc;
+	}
+
+	hw->sfe = route.sfe;
 
 	return 0;
 }
@@ -3564,6 +3651,7 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 	spin_lock_init(&hw->lock);
 
 	hw->vfe_ts_path = CAMSS_HW_PATH_NUM;
+	hw->sfe = -1;
 	hw->lite = idx >= CAM_ISP_CAMSS_NUM_FULL;
 	hw->num_rdi = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_RDI_MAX;
 	hw->num_in = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_IN_MAX;
@@ -3743,11 +3831,23 @@ static int cam_isp_camss_hw_setup(struct cam_isp_camss_hw *hw,
 	hw->csid_cpas_handle = cpas.client_handle;
 	hw->csid_cpas_registered = true;
 
-	return 0;
+	if (hw->lite)
+		return 0;
+
+	rc = cam_irq_controller_init("csid_sfe_done",
+		(void __iomem __force *)hw->sfe_done_regs,
+		&cam_isp_camss_sfe_done_info, &hw->sfe_done_ctrl);
+	if (rc)
+		CAM_ERR(CAM_ISP, "CSID[%u] SFE done controller failed rc %d",
+			idx, rc);
+
+	return rc;
 }
 
 static void cam_isp_camss_hw_free(struct cam_isp_camss_hw *hw)
 {
+	if (hw->sfe_done_ctrl)
+		cam_irq_controller_deinit(&hw->sfe_done_ctrl);
 	if (hw->csid_cpas_registered)
 		cam_cpas_unregister_client(hw->csid_cpas_handle);
 	if (hw->vfe_cpas_registered)
