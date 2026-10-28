@@ -105,6 +105,14 @@ struct cam_isp_camss_in {
 	uint32_t last_line;
 	uint32_t epoch_factor;
 	bool binned;
+	bool frame_irqs;
+};
+
+enum cam_isp_camss_fsm {
+	CAM_ISP_CAMSS_FSM_SOF,
+	CAM_ISP_CAMSS_FSM_EPOCH,
+	CAM_ISP_CAMSS_FSM_EOF,
+	CAM_ISP_CAMSS_FSM_MAX,
 };
 
 /*
@@ -259,6 +267,9 @@ struct cam_isp_camss_hw {
 	bool lcr;
 
 	struct cam_isp_camss_in vfe_in[CAM_ISP_CAMSS_IN_MAX];
+	enum camss_hw_path vfe_ts_path;
+	enum cam_isp_camss_fsm vfe_fsm;
+	bool vfe_overflow;
 	struct cam_isp_camss_out out[CAM_ISP_CAMSS_OUT_MAX];
 	int8_t wm_out[CAMSS_HW_WM_NUM];
 	bool bus_err_on;
@@ -739,6 +750,78 @@ static void cam_isp_camss_vfe_error(void *priv,
 	}
 }
 
+static void cam_isp_camss_vfe_frame_event(struct cam_isp_camss_hw *hw,
+	struct cam_isp_camss_in *camif, enum cam_isp_hw_event_type evt,
+	u64 sof_ns, u64 boot_ns)
+{
+	struct cam_isp_sof_ts_data sof_ts;
+	struct cam_isp_hw_event_info info;
+	cam_hw_mgr_event_cb_func cb = NULL;
+	unsigned long flags;
+	void *cb_priv;
+
+	spin_lock_irqsave(&hw->lock, flags);
+	if (camif->node.res_state == CAM_ISP_RESOURCE_STATE_STREAMING)
+		cb = hw->vfe_event_cb;
+	cb_priv = hw->vfe_event_cb_priv;
+	spin_unlock_irqrestore(&hw->lock, flags);
+
+	if (!cb)
+		return;
+
+	sof_ts.sof_ts = sof_ns;
+	sof_ts.boot_time = ns_to_timespec64(boot_ns);
+
+	memset(&info, 0, sizeof(info));
+	info.hw_type = CAM_ISP_HW_TYPE_VFE;
+	info.hw_idx = hw->csid_intf.hw_idx;
+	info.res_type = camif->node.res_type;
+	info.res_id = camif->node.res_id;
+	info.event_data = &sof_ts;
+
+	cb(cb_priv, evt, &info);
+}
+
+/*
+ * Mirrors cam_vfe_handle_frame_timing_irqs(). The state machine walks SOF,
+ * EPOCH and EOF in order and reports each event it skips as missed.
+ */
+static void cam_isp_camss_vfe_frame(void *priv, u32 events, u64 sof_ns,
+				    u64 boot_ns)
+{
+	static const struct {
+		u32 event;
+		enum cam_isp_hw_event_type type;
+	} fsm[CAM_ISP_CAMSS_FSM_MAX] = {
+		[CAM_ISP_CAMSS_FSM_SOF] = { CAMSS_HW_EV_SOF, CAM_ISP_HW_EVENT_SOF },
+		[CAM_ISP_CAMSS_FSM_EPOCH] = { CAMSS_HW_EV_EPOCH, CAM_ISP_HW_EVENT_EPOCH },
+		[CAM_ISP_CAMSS_FSM_EOF] = { CAMSS_HW_EV_EOF, CAM_ISP_HW_EVENT_EOF },
+	};
+	struct cam_isp_camss_hw *hw = priv;
+	struct cam_isp_camss_in *camif;
+	int left = hweight32(events);
+
+	camif = cam_isp_camss_res_in(hw, CAM_ISP_HW_VFE_IN_CAMIF);
+	if (!camif || READ_ONCE(hw->vfe_overflow))
+		return;
+
+	while (left > 0) {
+		const typeof(fsm[0]) *state = &fsm[hw->vfe_fsm];
+
+		if (events & state->event) {
+			left--;
+			cam_isp_camss_vfe_frame_event(hw, camif, state->type,
+				sof_ns, boot_ns);
+		} else {
+			CAM_WARN(CAM_ISP, "VFE[%u] missed %s",
+				hw->csid_intf.hw_idx,
+				cam_isp_hw_evt_type_to_string(state->type));
+		}
+
+		hw->vfe_fsm = (hw->vfe_fsm + 1) % CAM_ISP_CAMSS_FSM_MAX;
+	}
+}
+
 static const struct camss_hw_ops cam_isp_camss_ops = {
 	.sof = cam_isp_camss_sof,
 	.epoch = cam_isp_camss_epoch,
@@ -747,6 +830,7 @@ static const struct camss_hw_ops cam_isp_camss_ops = {
 	.buf_done = cam_isp_camss_buf_done,
 	.error = cam_isp_camss_error,
 	.vfe_error = cam_isp_camss_vfe_error,
+	.vfe_frame = cam_isp_camss_vfe_frame,
 };
 
 static int cam_isp_camss_csid_get_caps(void *hw_priv,
@@ -1584,6 +1668,25 @@ static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+/*
+ * The CSID and VFE of a pipe share the CAMSS claim, so the VFE reads the
+ * SOF timestamp of the path itself and no register address changes hands
+ */
+static int cam_isp_camss_csid_sof_ts_addr(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_ts_reg_addr *args)
+{
+	enum camss_hw_path p = cam_isp_camss_res_path(hw, args->res_id);
+
+	if (!args->get_addr || p == CAMSS_HW_PATH_NUM ||
+	    !test_bit(p, &hw->path_mask))
+		return -EINVAL;
+
+	args->curr0_ts_addr = NULL;
+	args->curr1_ts_addr = NULL;
+
+	return 0;
+}
+
 static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 	uint32_t cmd_type, void *cmd_args, uint32_t arg_size)
 {
@@ -1619,6 +1722,8 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 		return cam_isp_camss_csid_lcr(hw, cmd_args);
 	case CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES:
 		return cam_isp_camss_discard_cfg(hw, cmd_args);
+	case CAM_ISP_HW_CMD_GET_SET_PRIM_SOF_TS_ADDR:
+		return cam_isp_camss_csid_sof_ts_addr(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 	case CAM_ISP_HW_CMD_DUMP_BUS_INFO:
 	case CAM_ISP_HW_CMD_DUMP_IRQ_DESCRIPTION:
@@ -1878,6 +1983,8 @@ static int cam_isp_camss_vfe_in_reserve(struct cam_isp_camss_hw *hw,
 		in->binned = port->horizontal_bin || port->qcfa_bin ||
 			port->sfe_binned_epoch_cfg;
 		in->epoch_factor = 0;
+		in->frame_irqs = acq->handle_camif_irq &&
+			!(acq->is_dual && acq->sync_mode == CAM_ISP_HW_SYNC_SLAVE);
 	}
 
 	cam_isp_camss_vfe_cb(hw, args);
@@ -2138,6 +2245,8 @@ static int cam_isp_camss_vfe_release(void *hw_priv, void *release_args,
 		out->event_cb = NULL;
 		out->event_cb_priv = NULL;
 	}
+	if (in)
+		in->frame_irqs = false;
 
 	for (i = 0; i < hw->num_in; i++)
 		busy |= hw->vfe_in[i].node.res_state != CAM_ISP_RESOURCE_STATE_AVAILABLE;
@@ -2149,8 +2258,10 @@ static int cam_isp_camss_vfe_release(void *hw_priv, void *release_args,
 	}
 	spin_unlock_irqrestore(&hw->lock, flags);
 	node->cdm_ops = NULL;
-	if (!busy)
+	if (!busy) {
 		cam_isp_camss_bus_err(hw, false);
+		hw->vfe_ts_path = CAMSS_HW_PATH_NUM;
+	}
 
 	return 0;
 }
@@ -2197,6 +2308,18 @@ static int cam_isp_camss_vfe_in_start(struct cam_isp_camss_hw *hw,
 	cam_isp_camss_set_state(hw, node, CAM_ISP_RESOURCE_STATE_STREAMING);
 	if (camif)
 		camss_hw_vfe_err_enable(hw->pipe, CAMSS_HW_VFE_ERR_CAMIF, true);
+
+	if (camif && in->frame_irqs) {
+		hw->vfe_fsm = CAM_ISP_CAMSS_FSM_SOF;
+		WRITE_ONCE(hw->vfe_overflow, false);
+		rc = camss_hw_vfe_frame_enable(hw->pipe, CAMSS_HW_EV_SOF |
+			CAMSS_HW_EV_EPOCH | CAMSS_HW_EV_EOF, hw->vfe_ts_path);
+		if (rc) {
+			CAM_ERR(CAM_ISP, "VFE[%u] frame IRQs failed rc %d",
+				hw->csid_intf.hw_idx, rc);
+			return rc;
+		}
+	}
 
 	return 0;
 }
@@ -2315,11 +2438,16 @@ static int cam_isp_camss_vfe_stop(void *hw_priv, void *stop_args,
 		cam_isp_camss_set_state(hw, node,
 			CAM_ISP_RESOURCE_STATE_RESERVED);
 		if (hw->pipe) {
-			if (node->res_id == CAM_ISP_HW_VFE_IN_CAMIF)
+			if (node->res_id == CAM_ISP_HW_VFE_IN_CAMIF) {
 				camss_hw_vfe_err_enable(hw->pipe,
 					CAMSS_HW_VFE_ERR_CAMIF, false);
+				if (in->frame_irqs)
+					camss_hw_vfe_frame_enable(hw->pipe, 0,
+						CAMSS_HW_PATH_NUM);
+			}
 			camss_hw_vfe_in_stop(hw->pipe);
 		}
+		WRITE_ONCE(hw->vfe_overflow, false);
 		return 0;
 	}
 
@@ -3107,6 +3235,19 @@ static int cam_isp_camss_vfe_set_clk_rate(
 	return 0;
 }
 
+static int cam_isp_camss_vfe_sof_ts_addr(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_ts_reg_addr *args)
+{
+	enum camss_hw_path p = cam_isp_camss_res_path(hw, args->res_id);
+
+	if (args->get_addr || p == CAMSS_HW_PATH_NUM)
+		return -EINVAL;
+
+	hw->vfe_ts_path = p;
+
+	return 0;
+}
+
 static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 	uint32_t cmd_type, void *cmd_args, uint32_t arg_size)
 {
@@ -3180,7 +3321,10 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 			hw->csid_intf.hw_idx);
 		return -EINVAL;
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
+		WRITE_ONCE(hw->vfe_overflow, true);
 		return cam_isp_camss_vfe_overflow(hw, cmd_args);
+	case CAM_ISP_HW_CMD_GET_SET_PRIM_SOF_TS_ADDR:
+		return cam_isp_camss_vfe_sof_ts_addr(hw, cmd_args);
 	default:
 		CAM_DBG(CAM_ISP, "VFE[%u] unhandled cmd %u",
 			hw->csid_intf.hw_idx, cmd_type);
@@ -3419,6 +3563,7 @@ static int cam_isp_camss_hw_fill(struct cam_isp_camss_hw *hw, uint32_t idx)
 
 	spin_lock_init(&hw->lock);
 
+	hw->vfe_ts_path = CAMSS_HW_PATH_NUM;
 	hw->lite = idx >= CAM_ISP_CAMSS_NUM_FULL;
 	hw->num_rdi = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_RDI_MAX;
 	hw->num_in = hw->lite ? CAM_ISP_CAMSS_LITE_RDI_MAX : CAM_ISP_CAMSS_IN_MAX;
