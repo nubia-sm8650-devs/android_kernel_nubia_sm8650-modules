@@ -47,6 +47,7 @@ enum secure_camera_qos_update_type {
  */
 enum cam_cpas_regbase_types {
 	CAM_CPAS_REGBASE_CPASTOP,
+	CAM_CPAS_REGBASE_CAMNOC,
 	CAM_CPAS_REGBASE_MAX
 };
 

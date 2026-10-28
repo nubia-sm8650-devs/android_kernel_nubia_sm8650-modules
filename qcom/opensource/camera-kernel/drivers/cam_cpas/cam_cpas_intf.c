@@ -502,6 +502,8 @@ static inline enum cam_cpas_reg_base __cam_cpas_get_internal_reg_base(
 	switch (reg_base) {
 	case CAM_CPAS_REGBASE_CPASTOP:
 		return CAM_CPAS_REG_CPASTOP;
+	case CAM_CPAS_REGBASE_CAMNOC:
+		return CAM_CPAS_REG_CAMNOC;
 	default:
 		return CAM_CPAS_REG_MAX;
 	}
