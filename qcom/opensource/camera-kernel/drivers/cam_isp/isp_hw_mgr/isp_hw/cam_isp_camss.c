@@ -38,6 +38,7 @@ MODULE_IMPORT_NS("QCOM_CAMSS");
 #define CAM_ISP_CAMSS_OUT_MAX		25
 #define CAM_ISP_CAMSS_IN_MAX		5
 #define CAM_ISP_CAMSS_PLANES		2
+#define CAM_ISP_CAMSS_MID_MAX		4
 #define CAM_ISP_CAMSS_OUT_RES_MAX(hw)	(CAM_ISP_IFE_OUT_RES_BASE + ((hw)->lite ? 34 : 37))
 #define CAM_ISP_CAMSS_RDI_FRAME_WIDTH	0xFFFF
 #define CAM_ISP_CAMSS_RDI_FRAME_STRIDE	0xFFFF
@@ -106,49 +107,87 @@ struct cam_isp_camss_in {
 	bool binned;
 };
 
-/* A VFE output port, its write masters by plane and its completion group */
+/*
+ * A VFE output port, its write masters by plane, its completion group, and
+ * the page fault mid and pid values that name it
+ */
 struct cam_isp_camss_port {
 	uint32_t res_type;
 	uint8_t wm[CAM_ISP_CAMSS_PLANES];
 	uint8_t num_wm;
 	uint8_t comp;
+	uint8_t mid[CAM_ISP_CAMSS_MID_MAX];
+	uint8_t num_mid;
+	uint64_t pid_mask;
 };
 
-/* vfe880_bus_hw_info, RDIs first so that port n of either table is RDI n */
+/*
+ * vfe880_bus_hw_info and vfe880_out_port_mid, RDIs first so that port n of
+ * either table is RDI n
+ */
 static const struct cam_isp_camss_port cam_isp_camss_full_ports[] = {
-	{ CAM_ISP_IFE_OUT_RES_RDI_0,		{ 23 },		1, 12 },
-	{ CAM_ISP_IFE_OUT_RES_RDI_1,		{ 24 },		1, 13 },
-	{ CAM_ISP_IFE_OUT_RES_RDI_2,		{ 25 },		1, 14 },
-	{ CAM_ISP_IFE_OUT_RES_FULL,		{ 0, 1 },	2, 0 },
-	{ CAM_ISP_IFE_OUT_RES_DS4,		{ 2 },		1, 0 },
-	{ CAM_ISP_IFE_OUT_RES_DS16,		{ 3 },		1, 0 },
-	{ CAM_ISP_IFE_OUT_RES_RAW_DUMP,		{ 10 },		1, 3 },
-	{ CAM_ISP_IFE_OUT_RES_FD,		{ 8, 9 },	2, 2 },
-	{ CAM_ISP_IFE_OUT_RES_2PD,		{ 20 },		1, 11 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_TL_BG,	{ 13 },		1, 5 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_CAF,	{ 16 },		1, 7 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_AWB_BG,	{ 14 },		1, 6 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_BHIST,	{ 12 },		1, 4 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_BAYER_RS,	{ 18 },		1, 9 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_IHIST,	{ 19 },		1, 10 },
-	{ CAM_ISP_IFE_OUT_RES_FULL_DISP,	{ 4, 5 },	2, 1 },
-	{ CAM_ISP_IFE_OUT_RES_DS4_DISP,		{ 6 },		1, 1 },
-	{ CAM_ISP_IFE_OUT_RES_DS16_DISP,	{ 7 },		1, 1 },
-	{ CAM_ISP_IFE_OUT_RES_PREPROCESS_2PD,	{ 21 },		1, 11 },
-	{ CAM_ISP_IFE_OUT_RES_AWB_BFW,		{ 15 },		1, 6 },
-	{ CAM_ISP_IFE_OUT_RES_PDAF_PARSED_DATA,	{ 22 },		1, 11 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_AEC_BE,	{ 11 },		1, 4 },
-	{ CAM_ISP_IFE_OUT_RES_LTM_STATS,	{ 26 },		1, 3 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_GTM_BHIST,	{ 17 },		1, 8 },
-	{ CAM_ISP_IFE_OUT_RES_STATS_ALSC,	{ 27 },		1, 15 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_0,		{ 23 },		1, 12,
+	  { 34 }, 1, 0x700 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_1,		{ 24 },		1, 13,
+	  { 35 }, 1, 0x700 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_2,		{ 25 },		1, 14,
+	  { 36 }, 1, 0x700 },
+	{ CAM_ISP_IFE_OUT_RES_FULL,		{ 0, 1 },	2, 0,
+	  { 8, 9, 10, 11 }, 4, 0x70000 },
+	{ CAM_ISP_IFE_OUT_RES_DS4,		{ 2 },		1, 0,
+	  { 11 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_DS16,		{ 3 },		1, 0,
+	  { 12 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_RAW_DUMP,		{ 10 },		1, 3,
+	  { 32, 33 }, 2, 0x700 },
+	{ CAM_ISP_IFE_OUT_RES_FD,		{ 8, 9 },	2, 2,
+	  { 27, 28, 29 }, 3, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_2PD,		{ 20 },		1, 11,
+	  { 8 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_TL_BG,	{ 13 },		1, 5,
+	  { 18 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_CAF,	{ 16 },		1, 7,
+	  { 21 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_AWB_BG,	{ 14 },		1, 6,
+	  { 19 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_BHIST,	{ 12 },		1, 4,
+	  { 17 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_BAYER_RS,	{ 18 },		1, 9,
+	  { 23 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_IHIST,	{ 19 },		1, 10,
+	  { 24 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_FULL_DISP,	{ 4, 5 },	2, 1,
+	  { 12, 13, 14, 15 }, 4, 0x70000 },
+	{ CAM_ISP_IFE_OUT_RES_DS4_DISP,		{ 6 },		1, 1,
+	  { 13 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_DS16_DISP,	{ 7 },		1, 1,
+	  { 14 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_PREPROCESS_2PD,	{ 21 },		1, 11,
+	  { 9 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_AWB_BFW,		{ 15 },		1, 6,
+	  { 20 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_PDAF_PARSED_DATA,	{ 22 },		1, 11,
+	  { 10 }, 1, 0x7000000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_AEC_BE,	{ 11 },		1, 4,
+	  { 16 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_LTM_STATS,	{ 26 },		1, 3,
+	  { 25, 26 }, 2, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_GTM_BHIST,	{ 17 },		1, 8,
+	  { 22 }, 1, 0x700000 },
+	{ CAM_ISP_IFE_OUT_RES_STATS_ALSC,	{ 27 },		1, 15,
+	  { 30 }, 1, 0x700000 },
 };
 
-/* vfe_lite88x_bus_hw_info */
+/* vfe_lite88x_bus_hw_info, which gives no pid_mask */
 static const struct cam_isp_camss_port cam_isp_camss_lite_ports[] = {
-	{ CAM_ISP_IFE_OUT_RES_RDI_0,		{ 0 },		1, 1 },
-	{ CAM_ISP_IFE_OUT_RES_RDI_1,		{ 1 },		1, 2 },
-	{ CAM_ISP_IFE_OUT_RES_RDI_2,		{ 2 },		1, 3 },
-	{ CAM_ISP_IFE_OUT_RES_RDI_3,		{ 3 },		1, 4 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_0,		{ 0 },		1, 1,
+	  { 8 }, 1, 0x0 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_1,		{ 1 },		1, 2,
+	  { 9 }, 1, 0x0 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_2,		{ 2 },		1, 3,
+	  { 10 }, 1, 0x0 },
+	{ CAM_ISP_IFE_OUT_RES_RDI_3,		{ 3 },		1, 4,
+	  { 11 }, 1, 0x0 },
 };
 
 /* The PDAF ports take the PDLIB input, fed by the CSID PPP */
@@ -2734,6 +2773,48 @@ static int cam_isp_camss_last_addr(struct cam_isp_camss_hw *hw,
 	return done->last_consumed_addr ? 0 : -EINVAL;
 }
 
+/*
+ * Mirrors cam_vfe_bus_get_res_for_mid(), comparing every mid of a port
+ * where stock compares the first only
+ */
+static int cam_isp_camss_res_for_mid(struct cam_isp_camss_hw *hw,
+	struct cam_isp_hw_get_cmd_update *args)
+{
+	struct cam_isp_hw_get_res_for_mid *get = args->data;
+	bool mid_found = false;
+	unsigned int i, j;
+
+	if (!get)
+		return -EINVAL;
+
+	for (i = 0; i < hw->num_out; i++) {
+		const struct cam_isp_camss_port *port = hw->out[i].port;
+
+		for (j = 0; j < port->num_mid; j++)
+			if (port->mid[j] == get->mid)
+				break;
+		if (j == port->num_mid)
+			continue;
+
+		mid_found = true;
+		get->out_res_id = port->res_type;
+		if (get->pid < 64 && (port->pid_mask & BIT_ULL(get->pid)))
+			return 0;
+	}
+
+	if (!mid_found) {
+		CAM_ERR(CAM_ISP, "VFE[%u] mid %u matches no out port",
+			hw->csid_intf.hw_idx, get->mid);
+		get->out_res_id = 0;
+		return -EINVAL;
+	}
+
+	CAM_ERR(CAM_ISP, "VFE[%u] mid %u pid %u matches no out port",
+		hw->csid_intf.hw_idx, get->mid, get->pid);
+
+	return -EINVAL;
+}
+
 /* Mirrors cam_vfe_top_ver4_get_path_port_map() */
 static int cam_isp_camss_path_port_map(struct cam_isp_camss_hw *hw,
 	struct cam_isp_hw_path_port_map *map)
@@ -3092,6 +3173,8 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 		return cam_isp_camss_vfe_lcr(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_FCG_CONFIG:
 		return cam_isp_camss_fcg(hw, cmd_args, arg_size);
+	case CAM_ISP_HW_CMD_GET_RES_FOR_MID:
+		return cam_isp_camss_res_for_mid(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 		return cam_isp_camss_vfe_overflow(hw, cmd_args);
 	default:
