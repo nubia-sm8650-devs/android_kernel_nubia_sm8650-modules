@@ -3175,6 +3175,10 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 		return cam_isp_camss_fcg(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_CMD_GET_RES_FOR_MID:
 		return cam_isp_camss_res_for_mid(hw, cmd_args);
+	case CAM_ISP_HW_CMD_BLANKING_UPDATE:
+		CAM_ERR(CAM_ISP, "VFE[%u] blanking update unsupported",
+			hw->csid_intf.hw_idx);
+		return -EINVAL;
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 		return cam_isp_camss_vfe_overflow(hw, cmd_args);
 	default:
