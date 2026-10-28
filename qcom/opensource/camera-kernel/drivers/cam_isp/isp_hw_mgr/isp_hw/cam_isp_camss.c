@@ -233,6 +233,9 @@ struct cam_isp_camss_hw {
 	bool csid_cpas_registered;
 
 	uint32_t discard_cnt;
+
+	enum camss_hw_sync sync;
+	uint32_t dual_core;
 };
 
 static struct cam_isp_camss_hw cam_isp_camss_hw[CAM_ISP_CAMSS_NUM_HW];
@@ -943,7 +946,7 @@ static int cam_isp_camss_csid_reserve(void *hw_priv,
 
 	args->node_res = &path->node;
 	args->use_wm_pack = unpack;
-	args->need_top_cfg = false;
+	args->need_top_cfg = !hw->lite;
 	args->buf_done_controller = NULL;
 
 	CAM_DBG(CAM_ISP,
@@ -992,6 +995,7 @@ static int cam_isp_camss_csid_release(void *hw_priv,
 	clear_bit(idx, &hw->path_mask);
 	path->node.cdm_ops = NULL;
 	path->node.is_rdi_primary_res = false;
+	hw->sync = CAMSS_HW_SYNC_NONE;
 	cam_ife_csid_cid_release(&hw->cid_data[path->cid],
 		hw->csid_intf.hw_idx, path->cid);
 	hw->rx_cnt--;
@@ -1058,6 +1062,16 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 
 	if (arg_size != sizeof(*args) || !args->num_res || !pipe)
 		return -EINVAL;
+
+	/* cam_ife_csid_ver2_program_top() pairs the CSIDs at every init_hw */
+	if (!hw->lite) {
+		rc = camss_hw_csid_dual(pipe, hw->sync, hw->dual_core);
+		if (rc) {
+			CAM_ERR(CAM_ISP, "CSID[%u] dual sync %u with %u failed rc %d",
+				hw->csid_intf.hw_idx, hw->sync, hw->dual_core, rc);
+			return rc;
+		}
+	}
 
 	for (i = 0; i < args->num_res; i++) {
 		path = cam_isp_camss_to_path(hw, args->node_res[i]);
@@ -1409,6 +1423,38 @@ static int cam_isp_camss_discard_cfg(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+/* Mirrors cam_ife_csid_ver2_dual_sync_cfg() */
+static int cam_isp_camss_dual_sync(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_dual_sync_args *args)
+{
+	if (hw->lite || args->dual_core_id >= CAM_ISP_CAMSS_NUM_FULL ||
+	    args->dual_core_id == hw->csid_intf.hw_idx) {
+		CAM_ERR(CAM_ISP, "CSID[%u] dual sync %u with %u invalid",
+			hw->csid_intf.hw_idx, args->sync_mode, args->dual_core_id);
+		return -EINVAL;
+	}
+
+	hw->sync = cam_isp_camss_sync(args->sync_mode);
+	hw->dual_core = args->dual_core_id;
+
+	return 0;
+}
+
+/* The CSID wrapper already routes a full CSID to its IFE, without SFE */
+static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
+	struct cam_ife_csid_top_config_args *args)
+{
+	if (args->input_core_type != CAM_IFE_CSID_INPUT_CORE_IFE ||
+	    args->is_sfe_offline || args->is_sfe_fs) {
+		CAM_ERR(CAM_ISP, "CSID[%u] top input %u sfe offline %u fs %u unsupported",
+			hw->csid_intf.hw_idx, args->input_core_type,
+			args->is_sfe_offline, args->is_sfe_fs);
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
 static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 	uint32_t cmd_type, void *cmd_args, uint32_t arg_size)
 {
@@ -1436,6 +1482,10 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 		return 0;
 	case CAM_IFE_CSID_CMD_GET_TIME_STAMP:
 		return cam_isp_camss_get_time_stamp(hw, cmd_args);
+	case CAM_IFE_CSID_SET_DUAL_SYNC_CONFIG:
+		return cam_isp_camss_dual_sync(hw, cmd_args);
+	case CAM_IFE_CSID_TOP_CONFIG:
+		return cam_isp_camss_top_cfg(hw, cmd_args);
 	case CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES:
 		return cam_isp_camss_discard_cfg(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
@@ -1836,7 +1886,7 @@ static int cam_isp_camss_vfe_out_reserve(struct cam_isp_camss_hw *hw,
 		return -EINVAL;
 
 	out = cam_isp_camss_res_out(hw, info->res_type);
-	if (!out || acq->is_dual ||
+	if (!out || (acq->is_dual && hw->lite) ||
 	    info->secure_mode != CAM_SECURE_MODE_NON_SECURE) {
 		CAM_ERR(CAM_ISP, "VFE[%u] out 0x%x dual %u secure %u unsupported",
 			hw->csid_intf.hw_idx, info->res_type, acq->is_dual,
@@ -1880,8 +1930,8 @@ static int cam_isp_camss_vfe_out_reserve(struct cam_isp_camss_hw *hw,
 	out->limiter_enabled = false;
 	out->cfg_done = false;
 	out->hfr_cfg_done = false;
-	out->is_dual = false;
-	out->notify = true;
+	out->is_dual = acq->is_dual;
+	out->notify = !acq->is_dual || acq->is_master;
 	out->node.cdm_ops = acq->cdm_ops;
 
 	cam_isp_camss_vfe_cb(hw, args);
@@ -2535,6 +2585,45 @@ static int cam_isp_camss_ubwc_v2(struct cam_isp_camss_hw *hw, void *cmd_args)
 	return 0;
 }
 
+/*
+ * Mirrors cam_vfe_bus_ver3_update_stripe_cfg(). The offset is the buffer
+ * offset of a frame or index mode write master and the h_init of a line
+ * mode one.
+ */
+static int cam_isp_camss_stripe(struct cam_isp_camss_hw *hw, void *cmd_args)
+{
+	struct cam_isp_hw_dual_isp_update_args *args = cmd_args;
+	struct cam_isp_dual_stripe_config *stripe;
+	struct cam_isp_camss_out *out;
+	uint32_t base;
+	unsigned int i;
+
+	if (!args->res || !args->dual_cfg)
+		return -EINVAL;
+
+	out = cam_isp_camss_to_out(hw, args->res);
+	if (!out)
+		return -EINVAL;
+
+	if (args->res->res_id >= CAM_ISP_CAMSS_OUT_RES_MAX(hw))
+		return 0;
+
+	base = args->split_id * args->dual_cfg->num_ports * CAM_PACKET_MAX_PLANES +
+		(args->res->res_id & 0xFF) * CAM_PACKET_MAX_PLANES;
+	for (i = 0; i < out->num_wm; i++) {
+		struct camss_hw_wm_cfg *cfg = &out->wm[i].cfg;
+
+		stripe = &args->dual_cfg->stripes[base + i];
+		cfg->width = stripe->width;
+		if (cfg->mode == CAMSS_HW_WM_LINE)
+			cfg->h_init = stripe->offset;
+		else
+			cfg->offset = stripe->offset;
+	}
+
+	return 0;
+}
+
 static int cam_isp_camss_last_addr(struct cam_isp_camss_hw *hw,
 	struct cam_isp_hw_done_event_data *done)
 {
@@ -2748,6 +2837,8 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 		return -EINVAL;
 	case CAM_ISP_HW_CMD_UBWC_UPDATE_V2:
 		return cam_isp_camss_ubwc_v2(hw, cmd_args);
+	case CAM_ISP_HW_CMD_STRIPE_UPDATE:
+		return cam_isp_camss_stripe(hw, cmd_args);
 	case CAM_ISP_HW_CMD_STOP_BUS_ERR_IRQ:
 		if (hw->pipe)
 			camss_hw_vfe_err_enable(hw->pipe, CAMSS_HW_VFE_ERR_BUS,
