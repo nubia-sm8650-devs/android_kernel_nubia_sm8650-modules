@@ -9,6 +9,9 @@
 #include <linux/of_device.h>
 #include "cam_tpg_core.h"
 #include "camera_main.h"
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+#include <camss-hw.h>
+#endif
 #include "tpg_hw/tpg_hw_v_1_0/tpg_hw_v_1_0_data.h"
 #include "tpg_hw/tpg_hw_v_1_2/tpg_hw_v_1_2_data.h"
 #include "tpg_hw/tpg_hw_v_1_3/tpg_hw_v_1_3_data.h"
@@ -177,6 +180,45 @@ static int tpg_subdev_init(struct cam_tpg_device *tpg_dev,
 
 }
 
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+static int tpg_camss_soc_init(struct cam_tpg_device *tpg_dev,
+	struct platform_device *pdev, struct device_node *camss_np)
+{
+	struct device_node *of_node = pdev->dev.of_node;
+	struct tpg_hw *hw = &tpg_dev->tpg_hw;
+	struct camss *camss;
+	int irq, rc;
+
+	camss = camss_hw_get(&pdev->dev, camss_np);
+	if (IS_ERR(camss))
+		return PTR_ERR(camss);
+
+	rc = of_property_read_u32(of_node, "cell-index", &tpg_dev->soc_info.index);
+	if (rc)
+		return rc;
+
+	rc = of_property_read_u32(of_node, "phy-id", &tpg_dev->phy_id);
+	if (rc)
+		return rc;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+
+	rc = devm_request_irq(&pdev->dev, irq, cam_tpg_irq_handler,
+		IRQF_NO_AUTOEN, dev_name(&pdev->dev), tpg_dev);
+	if (rc)
+		return rc;
+
+	hw->camss = camss;
+	hw->camss_id = tpg_dev->phy_id;
+	hw->camss_irq = irq;
+	tpg_dev->hw_no_ops = false;
+
+	return 0;
+}
+#endif
+
 static int tpg_soc_info_init(struct cam_tpg_device *tpg_dev,
 		struct device *dev)
 {
@@ -193,6 +235,19 @@ static int tpg_soc_info_init(struct cam_tpg_device *tpg_dev,
 	tpg_dev->soc_info.dev_name = pdev->name;
 
 	of_node = dev->of_node;
+
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	{
+		struct device_node *camss_np;
+
+		camss_np = of_parse_phandle(of_node, "qcom,camss", 0);
+		if (camss_np) {
+			rc = tpg_camss_soc_init(tpg_dev, pdev, camss_np);
+			of_node_put(camss_np);
+			return rc;
+		}
+	}
+#endif
 
 	rc = cam_soc_util_get_dt_properties(&tpg_dev->soc_info);
 	if (rc < 0) {
@@ -355,8 +410,19 @@ static void cam_tpg_component_unbind(struct device *dev,
 	}
 
 	CAM_INFO(CAM_TPG, "Unbind TPG component");
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	if (tpg_dev->tpg_hw.camss) {
+		mutex_lock(&tpg_dev->mutex);
+		cam_tpg_shutdown(tpg_dev);
+		mutex_unlock(&tpg_dev->mutex);
+		devm_free_irq(&pdev->dev, tpg_dev->tpg_hw.camss_irq, tpg_dev);
+	}
+#endif
 	cam_cpas_unregister_client(tpg_dev->cpas_handle);
-	cam_soc_util_release_platform_resource(&tpg_dev->soc_info);
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	if (!tpg_dev->tpg_hw.camss)
+#endif
+		cam_soc_util_release_platform_resource(&tpg_dev->soc_info);
 	mutex_destroy(&tpg_dev->mutex);
 	mutex_destroy(&tpg_dev->tpg_hw.mutex);
 	platform_set_drvdata(pdev, NULL);

@@ -204,6 +204,13 @@ struct tpg_hw {
 	uint32_t                     active_request_q_depth;
 	uint32_t                     waiting_request_q_depth;
 	uint32_t                     settings_update;
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	struct camss                 *camss;
+	struct camss_hw_tpg          *camss_tpg;
+	uint32_t                     camss_id;
+	int                          camss_irq;
+	struct resource              camss_res;
+#endif
 };
 
 /**

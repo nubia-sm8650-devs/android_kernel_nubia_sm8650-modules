@@ -713,9 +713,14 @@ static int cam_tpg_packet_parse(
 			CAM_ERR(CAM_TPG, "CMD buffer parse failed");
 			goto end;
 		}
-		if (!tpg_dev->hw_no_ops)
-			tpg_hw_config(&tpg_dev->tpg_hw,
+		if (!tpg_dev->hw_no_ops) {
+			rc = tpg_hw_config(&tpg_dev->tpg_hw,
 				TPG_HW_CMD_INIT_CONFIG, NULL);
+			if (rc < 0) {
+				CAM_ERR(CAM_TPG, "TPG init config failed %d", rc);
+				goto end;
+			}
+		}
 		break;
 	}
 	case CAM_TPG_PACKET_OPCODE_NOP:

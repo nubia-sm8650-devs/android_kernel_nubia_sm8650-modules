@@ -5,6 +5,9 @@
  */
 
 #include "tpg_hw.h"
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+#include <camss-hw.h>
+#endif
 
 #define BYTES_PER_REGISTER           4
 #define NUM_REGISTER_PER_LINE        4
@@ -390,6 +393,77 @@ static int tpg_hw_free_active_requests_locked(struct tpg_hw *hw)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+static int tpg_hw_camss_enable(struct tpg_hw *hw)
+{
+	struct cam_hw_soc_info *soc_info = hw->soc_info;
+	struct camss_hw_tpg *tpg;
+	resource_size_t size;
+	int rc;
+
+	if (hw->camss_tpg)
+		return 0;
+
+	tpg = camss_hw_tpg_claim(hw->camss, hw->camss_id);
+	if (IS_ERR(tpg))
+		return PTR_ERR(tpg);
+
+	rc = camss_hw_tpg_power(tpg, true);
+	if (rc) {
+		camss_hw_tpg_release(tpg);
+		return rc;
+	}
+
+	soc_info->reg_map[0].mem_base = camss_hw_tpg_regs(tpg, &size);
+	soc_info->reg_map[0].size = size;
+	hw->camss_res = DEFINE_RES_MEM(0, size);
+	soc_info->mem_block[0] = &hw->camss_res;
+	hw->camss_tpg = tpg;
+	enable_irq(hw->camss_irq);
+
+	return 0;
+}
+
+static void tpg_hw_camss_disable(struct tpg_hw *hw)
+{
+	if (!hw->camss_tpg)
+		return;
+
+	disable_irq(hw->camss_irq);
+	camss_hw_tpg_release(hw->camss_tpg);
+	hw->camss_tpg = NULL;
+	hw->soc_info->reg_map[0].mem_base = NULL;
+}
+#endif
+
+static int tpg_hw_platform_enable(struct tpg_hw *hw,
+	enum cam_vote_level clk_level, bool irq_on)
+{
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	if (hw->camss)
+		return tpg_hw_camss_enable(hw);
+#endif
+	return cam_soc_util_enable_platform_resource(hw->soc_info,
+		CAM_CLK_SW_CLIENT_IDX, true, clk_level, irq_on);
+}
+
+static int tpg_hw_platform_disable(struct tpg_hw *hw, bool irq_off)
+{
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS)
+	if (hw->camss) {
+		tpg_hw_camss_disable(hw);
+		return 0;
+	}
+#endif
+	return cam_soc_util_disable_platform_resource(hw->soc_info,
+		CAM_CLK_SW_CLIENT_IDX, true, irq_off);
+}
+
+static bool tpg_hw_mapped(struct tpg_hw *hw)
+{
+	return hw->soc_info && hw->soc_info->reg_map[0].mem_base;
+}
+
 static int tpg_hw_soc_disable(struct tpg_hw *hw)
 {
 	int rc = 0;
@@ -400,8 +474,7 @@ static int tpg_hw_soc_disable(struct tpg_hw *hw)
 		return -EINVAL;
 	}
 
-	rc = cam_soc_util_disable_platform_resource(hw->soc_info, CAM_CLK_SW_CLIENT_IDX, true,
-		true);
+	rc = tpg_hw_platform_disable(hw, true);
 
 	if (rc) {
 		CAM_ERR(CAM_TPG, "TPG[%d] Disable platform failed %d",
@@ -455,8 +528,7 @@ static int tpg_hw_soc_enable(
 		goto end;
 	}
 
-	rc = cam_soc_util_enable_platform_resource(hw->soc_info, CAM_CLK_SW_CLIENT_IDX, true,
-		clk_level, enable_irq);
+	rc = tpg_hw_platform_enable(hw, clk_level, enable_irq);
 
 	if (rc) {
 		CAM_ERR(CAM_TPG, "TPG[%d] enable platform failed",
@@ -574,6 +646,12 @@ int tpg_hw_dump_status(struct tpg_hw *hw)
 {
 	if (!hw || !hw->hw_info || !hw->hw_info->ops)
 		return -EINVAL;
+	mutex_lock(&hw->mutex);
+	if (!tpg_hw_mapped(hw)) {
+		mutex_unlock(&hw->mutex);
+		return -ENODEV;
+	}
+
 	switch (hw->hw_info->version) {
 	case TPG_HW_VERSION_1_3:
 	case TPG_HW_VERSION_1_3_1:
@@ -585,6 +663,7 @@ int tpg_hw_dump_status(struct tpg_hw *hw)
 		CAM_WARN(CAM_TPG, "Hw version doesn't support status dump");
 		break;
 	}
+	mutex_unlock(&hw->mutex);
 	return 0;
 }
 
@@ -779,6 +858,11 @@ int tpg_hw_start(struct tpg_hw *hw)
 	settings_count = config->active_count;
 
 	mutex_lock(&hw->mutex);
+	if (!tpg_hw_mapped(hw)) {
+		mutex_unlock(&hw->mutex);
+		return -ENODEV;
+	}
+
 	switch (hw->hw_info->version) {
 	case TPG_HW_VERSION_1_0:
 	case TPG_HW_VERSION_1_1:
@@ -818,6 +902,13 @@ int tpg_hw_stop(struct tpg_hw *hw)
 	if (!hw || !hw->hw_info || !hw->hw_info->ops)
 		return -EINVAL;
 	mutex_lock(&hw->mutex);
+	if (!tpg_hw_mapped(hw)) {
+		tpg_hw_free_waiting_requests_locked(hw);
+		tpg_hw_free_active_requests_locked(hw);
+		mutex_unlock(&hw->mutex);
+		return 0;
+	}
+
 	switch (hw->hw_info->version) {
 	case TPG_HW_VERSION_1_0:
 	case TPG_HW_VERSION_1_1:
@@ -1045,14 +1136,14 @@ int tpg_hw_config(
 	case TPG_HW_CMD_INIT_CONFIG:
 		//validate_stream_list(hw);
 		if (hw->settings_config.active_count != 0) {
-			tpg_hw_configure_init_settings_v3(hw,
+			rc = tpg_hw_configure_init_settings_v3(hw,
 					(struct tpg_hw_initsettings_v3 *)config_args);
 		} else {
 			if (hw->stream_version == 1) {
-				tpg_hw_configure_init_settings(hw,
+				rc = tpg_hw_configure_init_settings(hw,
 					(struct tpg_hw_initsettings *)config_args);
 			} else if (hw->stream_version == 3) {
-				tpg_hw_configure_init_settings_v3(hw,
+				rc = tpg_hw_configure_init_settings_v3(hw,
 					(struct tpg_hw_initsettings_v3 *)config_args);
 			}
 		}
@@ -1259,8 +1350,7 @@ int tpg_hw_reset(struct tpg_hw *hw)
 				hw->hw_idx);
 
 	if (hw->state != TPG_HW_STATE_HW_DISABLED) {
-		rc = cam_soc_util_disable_platform_resource(hw->soc_info, CAM_CLK_SW_CLIENT_IDX,
-			true, false);
+		rc = tpg_hw_platform_disable(hw, false);
 		if (rc) {
 			CAM_ERR(CAM_TPG, "TPG[%d] Disable platform failed %d", hw->hw_idx, rc);
 		}
@@ -1425,7 +1515,10 @@ int tpg_hw_apply(
 		return -EINVAL;
 	}
 	mutex_lock(&hw->mutex);
-	rc = tpg_hw_lookup_queues_and_apply_req_locked(hw, request_id);
+	if (tpg_hw_mapped(hw))
+		rc = tpg_hw_lookup_queues_and_apply_req_locked(hw, request_id);
+	else
+		rc = -ENODEV;
 	mutex_unlock(&hw->mutex);
 	return rc;
 }
