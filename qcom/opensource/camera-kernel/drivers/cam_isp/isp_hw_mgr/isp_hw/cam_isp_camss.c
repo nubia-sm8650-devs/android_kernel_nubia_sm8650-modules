@@ -88,6 +88,7 @@ struct cam_isp_camss_path {
 	uint32_t start_line;
 	uint32_t end_line;
 	bool binned;
+	bool unpack_msb;
 	bool handle_camif_irq;
 	bool forward_sof;
 	bool discarding;
@@ -214,6 +215,7 @@ struct cam_isp_camss_hw {
 	unsigned long path_avail;
 	unsigned long path_mask;
 	bool binning;
+	bool lcr;
 
 	struct cam_isp_camss_in vfe_in[CAM_ISP_CAMSS_IN_MAX];
 	struct cam_isp_camss_out out[CAM_ISP_CAMSS_OUT_MAX];
@@ -857,6 +859,7 @@ static int cam_isp_camss_path_fill(struct cam_isp_camss_hw *hw,
 	path->start_line = in->line_start;
 	path->end_line = in->line_stop;
 	path->binned = in->horizontal_bin || in->qcfa_bin;
+	path->unpack_msb = *unpack;
 	path->handle_camif_irq = args->handle_camif_irq;
 
 	epoch = (path->end_line - path->start_line) *
@@ -1059,16 +1062,37 @@ static void cam_isp_camss_path_events(struct cam_isp_camss_path *path,
 		path->cfg.events |= CAMSS_HW_EV_SOF;
 }
 
+/* Mirrors cam_ife_csid_ver2_enable_path() */
+static int cam_isp_camss_path_resume(struct cam_isp_camss_hw *hw,
+	struct cam_isp_camss_path *path, bool global)
+{
+	enum camss_hw_path p = cam_isp_camss_path_id(hw, path);
+
+	if (path->cfg.sync == CAMSS_HW_SYNC_SLAVE)
+		return 0;
+
+	if (path->discarding) {
+		CAM_DBG(CAM_ISP, "CSID[%u] %s discards %u frames",
+			hw->csid_intf.hw_idx, path->node.res_name,
+			path->discard_frames);
+		return 0;
+	}
+
+	return global ? camss_hw_path_resume_global(hw->pipe, p) :
+		camss_hw_path_resume(hw->pipe, p);
+}
+
 /* Mirrors cam_ife_csid_ver2_start() */
 static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 	uint32_t arg_size)
 {
 	struct cam_isp_camss_hw *hw = hw_priv;
 	struct cam_csid_hw_start_args *args = start_args;
+	struct cam_isp_camss_path *path, *rdi0 = NULL;
 	struct camss_hw_pipe *pipe = hw->pipe;
-	struct cam_isp_camss_path *path;
 	unsigned long rup_paths = 0;
 	enum camss_hw_path p;
+	bool global;
 	uint32_t i;
 	int rc;
 
@@ -1092,6 +1116,13 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 
 		p = cam_isp_camss_path_id(hw, path);
 		cam_isp_camss_path_events(path, p);
+
+		path->cfg.lcr = hw->lcr &&
+			(p == CAMSS_HW_PATH_RDI0 || p == CAMSS_HW_PATH_PPP);
+		if (hw->lcr && p == CAMSS_HW_PATH_PPP) {
+			path->cfg.crop = true;
+			path->cfg.drop = true;
+		}
 
 		rc = camss_hw_path_config(pipe, p, &path->cfg);
 		if (rc) {
@@ -1123,22 +1154,32 @@ static int cam_isp_camss_csid_start(void *hw_priv, void *start_args,
 		hw->rx_err_reported = false;
 	}
 
+	/*
+	 * With RDI LCR the RDI0 master resumes last, and a single CSID starts
+	 * all its paths on one global command
+	 */
+	global = hw->lcr && hw->sync == CAMSS_HW_SYNC_NONE;
 	for (i = 0; i < args->num_res; i++) {
 		path = cam_isp_camss_to_path(hw, args->node_res[i]);
-		if (path->cfg.sync == CAMSS_HW_SYNC_SLAVE)
-			continue;
-
-		if (path->discarding) {
-			CAM_DBG(CAM_ISP, "CSID[%u] %s discards %u frames",
-				hw->csid_intf.hw_idx, path->node.res_name,
-				path->discard_frames);
+		if (hw->lcr &&
+		    cam_isp_camss_path_id(hw, path) == CAMSS_HW_PATH_RDI0) {
+			rdi0 = path;
 			continue;
 		}
 
-		rc = camss_hw_path_resume(pipe, cam_isp_camss_path_id(hw, path));
+		rc = cam_isp_camss_path_resume(hw, path, global);
 		if (rc)
 			return rc;
 	}
+
+	if (rdi0) {
+		rc = cam_isp_camss_path_resume(hw, rdi0, global);
+		if (rc)
+			return rc;
+	}
+
+	if (global)
+		camss_hw_csid_global_start(pipe);
 
 	return 0;
 }
@@ -1170,6 +1211,7 @@ static int cam_isp_camss_csid_stop(void *hw_priv, void *stop_args,
 		rc = camss_hw_csid_stop(hw->pipe);
 
 	hw->rx_enabled = false;
+	hw->lcr = false;
 
 	return rc;
 }
@@ -1350,6 +1392,8 @@ static int cam_isp_camss_csid_deinit(void *hw_priv, void *deinit_args,
 	if (!hw->csid_open_cnt || --hw->csid_open_cnt)
 		return 0;
 
+	hw->lcr = false;
+
 	return cam_cpas_stop(hw->csid_cpas_handle);
 }
 
@@ -1453,6 +1497,37 @@ static int cam_isp_camss_dual_sync(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+/*
+ * Mirrors cam_ife_csid_ver2_rdi_lcr_cfg() without SFE, where only RDI0 of
+ * a full CSID feeds the LCR input
+ */
+static int cam_isp_camss_csid_lcr(struct cam_isp_camss_hw *hw,
+	struct cam_isp_resource_node *res)
+{
+	struct cam_isp_camss_path *path = cam_isp_camss_to_path(hw, res);
+
+	if (!path || hw->lite ||
+	    cam_isp_camss_path_id(hw, path) != CAMSS_HW_PATH_RDI0) {
+		CAM_ERR(CAM_ISP, "CSID[%u] LCR on path %d unsupported",
+			hw->csid_intf.hw_idx, res ? (int)res->res_id : -1);
+		return -EINVAL;
+	}
+
+	if (path->cfg.packing_mipi) {
+		CAM_ERR(CAM_ISP, "CSID[%u] %s LCR unsupported for packed output",
+			hw->csid_intf.hw_idx, res->res_name);
+		return -EINVAL;
+	}
+
+	if (!path->unpack_msb)
+		CAM_WARN(CAM_ISP, "CSID[%u] %s LCR input is in the LSB",
+			hw->csid_intf.hw_idx, res->res_name);
+
+	hw->lcr = true;
+
+	return 0;
+}
+
 /* The CSID wrapper already routes a full CSID to its IFE, without SFE */
 static int cam_isp_camss_top_cfg(struct cam_isp_camss_hw *hw,
 	struct cam_ife_csid_top_config_args *args)
@@ -1499,6 +1574,8 @@ static int cam_isp_camss_csid_process_cmd(void *hw_priv,
 		return cam_isp_camss_dual_sync(hw, cmd_args);
 	case CAM_IFE_CSID_TOP_CONFIG:
 		return cam_isp_camss_top_cfg(hw, cmd_args);
+	case CAM_ISP_HW_CMD_RDI_LCR_CFG:
+		return cam_isp_camss_csid_lcr(hw, cmd_args);
 	case CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES:
 		return cam_isp_camss_discard_cfg(hw, cmd_args);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
@@ -2674,6 +2751,39 @@ static int cam_isp_camss_path_port_map(struct cam_isp_camss_hw *hw,
 	return 0;
 }
 
+/* Mirrors cam_vfe_top_ver4_pdaf_lcr_config(), the lite VFE has no LCR */
+static int cam_isp_camss_vfe_lcr(struct cam_isp_camss_hw *hw,
+	void *cmd_args, uint32_t arg_size)
+{
+	struct cam_isp_hw_get_cmd_update *args = cmd_args;
+	struct cam_isp_lcr_rdi_cfg_args *cfg;
+	struct camss_hw_reg regs[2];
+	uint32_t rdi;
+	int n;
+
+	if (arg_size != sizeof(*args) || !args->res || !args->data)
+		return -EINVAL;
+
+	if (hw->lite) {
+		args->cmd.used_bytes = 0;
+		return 0;
+	}
+
+	cfg = args->data;
+	rdi = cfg->ife_src_res_id - CAM_ISP_HW_VFE_IN_RDI0;
+	if (cfg->ife_src_res_id < CAM_ISP_HW_VFE_IN_RDI0 || rdi > 2 || !hw->pipe) {
+		CAM_ERR(CAM_ISP, "VFE[%u] LCR from in %u unsupported",
+			hw->csid_intf.hw_idx, cfg->ife_src_res_id);
+		return -EINVAL;
+	}
+
+	n = camss_hw_vfe_pdaf_lcr_regs(hw->pipe, rdi, cfg->is_init, regs);
+	if (n < 0)
+		return n;
+
+	return cam_isp_camss_cdm_regs(hw, args, regs, n);
+}
+
 static int cam_isp_camss_vfe_init_config(struct cam_isp_camss_hw *hw,
 	void *cmd_args, uint32_t arg_size)
 {
@@ -2880,6 +2990,8 @@ static int cam_isp_camss_vfe_process_cmd(void *hw_priv,
 		return 0;
 	case CAM_ISP_HW_CMD_INIT_CONFIG_UPDATE:
 		return cam_isp_camss_vfe_init_config(hw, cmd_args, arg_size);
+	case CAM_ISP_HW_CMD_RDI_LCR_CFG:
+		return cam_isp_camss_vfe_lcr(hw, cmd_args, arg_size);
 	case CAM_ISP_HW_NOTIFY_OVERFLOW:
 		return cam_isp_camss_vfe_overflow(hw, cmd_args);
 	default:
