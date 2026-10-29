@@ -28,6 +28,12 @@
 #include "cam_presil_hw_access.h"
 #include "cam_icp_soc_common.h"
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+#include <camss-hw.h>
+
+MODULE_IMPORT_NS("QCOM_CAMSS");
+#endif
+
 #define TZ_STATE_SUSPEND 0
 #define TZ_STATE_RESUME  1
 
@@ -40,6 +46,152 @@ static const struct hfi_ops hfi_icp_v2_ops = {
 	.irq_enable = cam_icp_v2_irq_enable,
 	.iface_addr = cam_icp_v2_iface_addr,
 };
+
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+static void cam_icp_v2_camss_irq(void *priv, bool wdog)
+{
+	struct cam_hw_info *icp_v2_info = priv;
+	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
+
+	if (wdog)
+		CAM_ERR_RATE_LIMIT(CAM_ICP, "Fatal: Watchdog Bite from ICP");
+
+	spin_lock(&icp_v2_info->hw_lock);
+	if (core_info->irq_cb.cb)
+		core_info->irq_cb.cb(core_info->irq_cb.data, wdog);
+	spin_unlock(&icp_v2_info->hw_lock);
+}
+
+static const struct camss_hw_icp_ops cam_icp_v2_camss_ops = {
+	.irq = cam_icp_v2_camss_irq,
+};
+
+int cam_icp_v2_camss_get(struct device *dev, struct camss_icp **camss)
+{
+	struct device_node *np;
+
+	*camss = NULL;
+
+	np = of_parse_phandle(dev->of_node, "qcom,camss-icp", 0);
+	if (!np)
+		return 0;
+
+	*camss = camss_hw_icp_get(dev, np);
+	of_node_put(np);
+	if (IS_ERR(*camss)) {
+		int rc = PTR_ERR(*camss);
+
+		*camss = NULL;
+		return dev_err_probe(dev, rc, "CAMSS ICP unavailable\n");
+	}
+
+	return 0;
+}
+
+int cam_icp_v2_camss_init(struct cam_hw_info *icp_v2_info)
+{
+	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
+	struct device_node *np = icp_v2_info->soc_info.dev->of_node;
+	enum cam_vote_level level;
+	const char *name;
+	uint32_t rate;
+	int count, i, rc;
+
+	count = of_property_count_strings(np, "clock-cntl-level");
+	if (count <= 0 || count > CAM_MAX_VOTE ||
+		count != of_property_count_u32_elems(np, "clock-rates")) {
+		CAM_ERR(CAM_ICP, "clock-cntl-level and clock-rates do not match");
+		return -EINVAL;
+	}
+
+	for (i = 0; i < count; i++) {
+		rc = of_property_read_string_index(np, "clock-cntl-level", i, &name);
+		if (rc)
+			return rc;
+
+		rc = cam_soc_util_get_level_from_string(name, &level);
+		if (rc)
+			return rc;
+
+		rc = of_property_read_u32_index(np, "clock-rates", i, &rate);
+		if (rc)
+			return rc;
+
+		core_info->camss_clk_rate[level] = rate;
+		if (!i)
+			icp_v2_info->soc_info.lowest_clk_level = level;
+	}
+
+	rc = camss_hw_icp_claim(core_info->camss, &cam_icp_v2_camss_ops,
+		icp_v2_info);
+	if (rc)
+		CAM_ERR(CAM_ICP, "CAMSS ICP claim failed rc=%d", rc);
+
+	return rc;
+}
+
+void cam_icp_v2_camss_deinit(struct cam_hw_info *icp_v2_info)
+{
+	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
+
+	camss_hw_icp_release(core_info->camss);
+}
+
+static int cam_icp_v2_camss_set_level(struct cam_hw_info *icp_v2_info,
+	int32_t clk_level)
+{
+	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
+	unsigned long applied;
+	int rc;
+
+	if (clk_level < 0 || clk_level >= CAM_MAX_VOTE ||
+		!core_info->camss_clk_rate[clk_level]) {
+		CAM_ERR(CAM_ICP, "Clock level %d not supported", clk_level);
+		return -EINVAL;
+	}
+
+	rc = camss_hw_icp_set_clk_rate(core_info->camss,
+		core_info->camss_clk_rate[clk_level], &applied);
+	if (rc)
+		return rc;
+
+	core_info->camss_cur_rate = applied;
+
+	return 0;
+}
+
+static int cam_icp_v2_camss_power(struct cam_hw_info *icp_v2_info, bool on)
+{
+	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
+	int rc;
+
+	rc = camss_hw_icp_power(core_info->camss, on);
+	if (rc || !on)
+		return rc;
+
+	rc = cam_icp_v2_camss_set_level(icp_v2_info,
+		icp_v2_info->soc_info.lowest_clk_level);
+	if (rc)
+		camss_hw_icp_power(core_info->camss, false);
+
+	return rc;
+}
+#else
+int cam_icp_v2_camss_get(struct device *dev, struct camss_icp **camss)
+{
+	*camss = NULL;
+	return 0;
+}
+
+int cam_icp_v2_camss_init(struct cam_hw_info *icp_v2_info)
+{
+	return -EOPNOTSUPP;
+}
+
+void cam_icp_v2_camss_deinit(struct cam_hw_info *icp_v2_info)
+{
+}
+#endif
 
 static int cam_icp_v2_ubwc_configure(struct cam_hw_soc_info *soc_info,
 	struct cam_icp_v2_core_info *core_info, void *args, uint32_t arg_size)
@@ -241,6 +393,22 @@ int cam_icp_v2_hw_init(void *priv, void *args, uint32_t arg_size)
 	if (rc)
 		return rc;
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		rc = cam_icp_v2_camss_power(icp_v2, true);
+		if (rc) {
+			CAM_ERR(CAM_ICP, "failed to power the CAMSS ICP rc=%d", rc);
+			goto soc_fail;
+		}
+
+		if (send_freq_info)
+			hfi_send_freq_info(core_info->hfi_handle,
+				core_info->camss_cur_rate);
+
+		goto powered;
+	}
+#endif
+
 	rc = cam_icp_soc_resources_enable(&icp_v2->soc_info);
 	if (rc) {
 		CAM_ERR(CAM_ICP, "failed to enable soc resources rc=%d", rc);
@@ -254,6 +422,10 @@ int cam_icp_v2_hw_init(void *priv, void *args, uint32_t arg_size)
 			hfi_send_freq_info(core_info->hfi_handle, clk_rate);
 		}
 	}
+
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+powered:
+#endif
 
 	spin_lock_irqsave(&icp_v2->hw_lock, flags);
 	icp_v2->hw_state = CAM_HW_STATE_POWER_UP;
@@ -299,7 +471,12 @@ int cam_icp_v2_hw_deinit(void *priv, void *args,
 	if (send_freq_info)
 		hfi_send_freq_info(core_info->hfi_handle, 0);
 
-	rc = cam_icp_soc_resources_disable(&icp_v2_info->soc_info);
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss)
+		rc = cam_icp_v2_camss_power(icp_v2_info, false);
+	else
+#endif
+		rc = cam_icp_soc_resources_disable(&icp_v2_info->soc_info);
 	if (rc)
 		CAM_WARN(CAM_ICP,
 			"failed to disable soc resources rc=%d", rc);
@@ -569,6 +746,11 @@ static int cam_icp_v2_non_sec_boot(
 		return -EINVAL;
 	}
 
+	if (((struct cam_icp_v2_core_info *)icp_v2_info->core_info)->camss) {
+		CAM_ERR(CAM_ICP, "the CAMSS ICP boots through TrustZone only");
+		return -EOPNOTSUPP;
+	}
+
 	soc_priv = (struct cam_icp_soc_info *)icp_v2_info->soc_info.soc_private;
 	if (icp_v2_info->soc_info.num_mem_block > ICP_V2_BASE_MAX) {
 		CAM_ERR(CAM_ICP, "check reg config in DT v 0x%x n %d",
@@ -718,6 +900,19 @@ static int cam_icp_v2_boot(struct cam_hw_info *icp_v2_info,
 
 	prepare_boot(icp_v2_info, args);
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		rc = camss_hw_icp_boot(core_info->camss);
+		if (rc) {
+			CAM_ERR(CAM_ICP, "CAMSS ICP boot failed rc=%d", rc);
+			goto err;
+		}
+
+		core_info->use_sec_pil = true;
+		return 0;
+	}
+#endif
+
 #if IS_REACHABLE(CONFIG_QCOM_MDT_LOADER)
 	rc = __load_firmware(icp_v2_info->soc_info.pdev, soc_priv->fw_pas_id);
 	if (rc) {
@@ -749,6 +944,11 @@ static int cam_icp_v2_shutdown(struct cam_hw_info *icp_v2_info)
 
 	prepare_shutdown(icp_v2_info);
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->use_sec_pil && core_info->camss)
+		rc = camss_hw_icp_shutdown(core_info->camss);
+	else
+#endif
 	if (core_info->use_sec_pil)
 		rc = qcom_scm_pas_shutdown(soc_priv->fw_pas_id);
 	else {
@@ -779,6 +979,13 @@ static void __cam_icp_v2_core_reg_dump(
 	struct cam_icp_v2_core_info *core_info = icp_v2_info->core_info;
 	void __iomem *irq_base, *csr_base, *csr_gp_base;
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		csr_gp_base = camss_hw_icp_gp_regs(core_info->camss);
+		goto gp_dump;
+	}
+#endif
+
 	csr_base_idx = core_info->reg_base_idx[ICP_V2_CSR_BASE];
 	csr_base =  icp_v2_info->soc_info.reg_map[csr_base_idx].mem_base;
 	csr_gp_base = csr_base + ICP_V2_GEN_PURPOSE_REG_OFFSET;
@@ -788,6 +995,9 @@ static void __cam_icp_v2_core_reg_dump(
 		CAM_INFO(CAM_ICP, "ICP PFault status:0x%x",
 			cam_io_r_mb(irq_base + core_info->hw_info->pfault_info));
 
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+gp_dump:
+#endif
 	if (dump_type & CAM_ICP_DUMP_CSR_REGISTERS) {
 		for (i = 0; i < ICP_V2_CSR_GP_REG_COUNT;) {
 			CAM_INFO_BUF(CAM_ICP, log_info, 512, &len,
@@ -814,7 +1024,13 @@ static int cam_icp_v2_core_control(struct cam_hw_info *icp_v2_info,
 		(struct cam_icp_soc_info *)icp_v2_info->soc_info.soc_private;
 
 	if (core_info->use_sec_pil) {
-		rc = qcom_scm_set_remote_state(state, soc_priv->fw_pas_id);
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+		if (core_info->camss)
+			rc = camss_hw_icp_set_state(core_info->camss,
+				state == TZ_STATE_RESUME);
+		else
+#endif
+			rc = qcom_scm_set_remote_state(state, soc_priv->fw_pas_id);
 		if (rc) {
 			CAM_ERR(CAM_ICP,
 				"remote state set to %s failed rc=%d",
@@ -881,7 +1097,16 @@ static int __cam_icp_v2_update_clk_rate(struct cam_hw_info *icp_v2_info,
 	clk_level = *((int32_t *)args);
 	CAM_DBG(CAM_ICP,
 		"Update ICP clock to level [%d]", clk_level);
-	rc = cam_icp_soc_update_clk_rate(soc_info, clk_level, core_info->hfi_handle);
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		rc = cam_icp_v2_camss_set_level(icp_v2_info, clk_level);
+		if (!rc)
+			hfi_send_freq_info(core_info->hfi_handle,
+				core_info->camss_cur_rate);
+	} else
+#endif
+		rc = cam_icp_soc_update_clk_rate(soc_info, clk_level,
+			core_info->hfi_handle);
 	if (rc)
 		CAM_WARN(CAM_ICP,
 			"Failed to update clk to level: %d rc: %d",
@@ -1110,6 +1335,12 @@ void cam_icp_v2_irq_raise(void *priv)
 	}
 
 	core_info = icp_v2_info->core_info;
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		camss_hw_icp_raise_irq(core_info->camss);
+		return;
+	}
+#endif
 	cam_io_w_mb(ICP_V2_HOST2ICPINT,
 		icp_v2_info->soc_info.reg_map[core_info->irq_regbase_idx].mem_base +
 		core_info->hw_info->host2icpint);
@@ -1126,6 +1357,12 @@ void cam_icp_v2_irq_enable(void *priv)
 	}
 
 	core_info = icp_v2_info->core_info;
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss) {
+		camss_hw_icp_irq_enable(core_info->camss);
+		return;
+	}
+#endif
 	cam_io_w_mb(ICP_V2_WDT_BITE_WS0 | ICP_V2_ICP2HOSTINT,
 		icp_v2_info->soc_info.reg_map[core_info->irq_regbase_idx].mem_base +
 		core_info->hw_info->ob_irq_mask);
@@ -1182,6 +1419,10 @@ void __iomem *cam_icp_v2_iface_addr(void *priv)
 	}
 
 	core_info = icp_v2_info->core_info;
+#if IS_REACHABLE(CONFIG_VIDEO_QCOM_CAMSS_ICP)
+	if (core_info->camss)
+		return camss_hw_icp_gp_regs(core_info->camss);
+#endif
 	csr_base_idx = core_info->reg_base_idx[ICP_V2_CSR_BASE];
 	base = icp_v2_info->soc_info.reg_map[csr_base_idx].mem_base;
 
@@ -1290,6 +1531,11 @@ int cam_icp_v2_core_init(
 	struct cam_icp_soc_info *soc_priv;
 
 	soc_priv = (struct cam_icp_soc_info *)soc_info->soc_private;
+
+	if (core_info->camss) {
+		core_info->hfi_handle = HFI_HANDLE_INIT_VALUE;
+		return 0;
+	}
 
 	rc = cam_icp_v2_setup_register_base_indexes(soc_info,
 		soc_priv->hw_version, core_info->reg_base_idx, ICP_V2_BASE_MAX);

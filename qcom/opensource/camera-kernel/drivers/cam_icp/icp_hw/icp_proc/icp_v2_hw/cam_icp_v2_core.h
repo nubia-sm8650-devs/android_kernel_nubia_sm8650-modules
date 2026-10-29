@@ -11,6 +11,9 @@
 #include "cam_icp_hw_intf.h"
 #include "hfi_intf.h"
 #include "cam_icp_v2_reg.h"
+#include "cam_soc_util.h"
+
+struct camss_icp;
 
 /* Domain ID masks */
 #define ICP_V2_DOMAIN_MASK_CFG_0 0x00FF00FF
@@ -42,6 +45,9 @@ struct cam_icp_v2_core_info {
 	bool cpas_start;
 	bool use_sec_pil;
 	bool is_irq_test;
+	struct camss_icp *camss;
+	uint32_t camss_clk_rate[CAM_MAX_VOTE];
+	unsigned long camss_cur_rate;
 };
 
 int cam_icp_v2_hw_init(void *priv, void *args, uint32_t arg_size);
@@ -62,5 +68,9 @@ void cam_icp_v2_populate_hfi_ops(const struct hfi_ops **hfi_proc_ops);
 
 int cam_icp_v2_core_init(struct cam_hw_soc_info *soc_info,
 	struct cam_icp_v2_core_info *core_info);
+
+int cam_icp_v2_camss_get(struct device *dev, struct camss_icp **camss);
+int cam_icp_v2_camss_init(struct cam_hw_info *icp_v2_info);
+void cam_icp_v2_camss_deinit(struct cam_hw_info *icp_v2_info);
 
 #endif /* _CAM_ICP_V2_CORE_H_ */

@@ -106,6 +106,7 @@ static int cam_icp_v2_component_bind(struct device *dev,
 	}
 
 	core_info->hw_info = (struct cam_icp_v2_hw_info *)match_dev->data;
+	core_info->camss = platform_get_drvdata(pdev);
 	icp_v2_info->core_info = core_info;
 
 	rc = cam_icp_v2_soc_info_init(&icp_v2_info->soc_info, pdev);
@@ -127,18 +128,25 @@ static int cam_icp_v2_component_bind(struct device *dev,
 	if (rc)
 		goto free_soc_info;
 
+	if (core_info->camss) {
+		rc = cam_icp_v2_camss_init(icp_v2_info);
+		if (rc)
+			goto res_deinit;
+	}
+
 	icp_v2_intf->hw_priv = icp_v2_info;
 	icp_v2_intf->hw_type = CAM_ICP_HW_ICP_V2;
 	icp_v2_intf->hw_idx = icp_v2_info->soc_info.index;
 	icp_v2_intf->hw_ops.init = cam_icp_v2_hw_init;
 	icp_v2_intf->hw_ops.deinit = cam_icp_v2_hw_deinit;
 	icp_v2_intf->hw_ops.process_cmd = cam_icp_v2_process_cmd;
-	icp_v2_intf->hw_ops.test_irq_line = cam_icp_v2_test_irq_line;
+	if (!core_info->camss)
+		icp_v2_intf->hw_ops.test_irq_line = cam_icp_v2_test_irq_line;
 
 	rc = cam_icp_v2_cpas_register(icp_v2_intf);
 	if (rc) {
 		CAM_ERR(CAM_ICP, "cpas registration failed rc=%d", rc);
-		goto res_deinit;
+		goto camss_deinit;
 	}
 
 	if ((int)(icp_v2_intf->hw_idx) > max_icp_v2_hw_idx)
@@ -148,6 +156,9 @@ static int cam_icp_v2_component_bind(struct device *dev,
 
 	return 0;
 
+camss_deinit:
+	if (core_info->camss)
+		cam_icp_v2_camss_deinit(icp_v2_info);
 res_deinit:
 	cam_icp_soc_resources_deinit(&icp_v2_info->soc_info);
 free_soc_info:
@@ -168,6 +179,8 @@ static void cam_icp_v2_component_unbind(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct cam_hw_intf *icp_v2_intf = NULL;
 	struct cam_hw_info *icp_v2_info = NULL;
+	struct cam_icp_v2_core_info *core_info;
+	struct camss_icp *camss;
 
 	icp_v2_intf = platform_get_drvdata(pdev);
 
@@ -177,8 +190,12 @@ static void cam_icp_v2_component_unbind(struct device *dev,
 	}
 
 	icp_v2_info = icp_v2_intf->hw_priv;
+	core_info = icp_v2_info->core_info;
+	camss = core_info->camss;
 
 	cam_icp_v2_cpas_unregister(icp_v2_intf);
+	if (camss)
+		cam_icp_v2_camss_deinit(icp_v2_info);
 	cam_icp_soc_resources_deinit(&icp_v2_info->soc_info);
 	cam_icp_v2_soc_info_deinit(&icp_v2_info->soc_info);
 
@@ -187,6 +204,8 @@ static void cam_icp_v2_component_unbind(struct device *dev,
 	kfree(icp_v2_info->core_info);
 	kfree(icp_v2_info);
 	kfree(icp_v2_intf);
+
+	platform_set_drvdata(pdev, camss);
 }
 
 static const struct component_ops cam_icp_v2_component_ops = {
@@ -209,7 +228,14 @@ MODULE_DEVICE_TABLE(of, cam_icp_v2_match);
 
 static int cam_icp_v2_driver_probe(struct platform_device *pdev)
 {
+	struct camss_icp *camss;
 	int rc;
+
+	rc = cam_icp_v2_camss_get(&pdev->dev, &camss);
+	if (rc)
+		return rc;
+
+	platform_set_drvdata(pdev, camss);
 
 	rc = component_add(&pdev->dev, &cam_icp_v2_component_ops);
 	if (rc)
