@@ -209,6 +209,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 	if (!g_isp_dev.ctx) {
 		CAM_ERR(CAM_ISP,
 			"Mem Allocation failed for ISP base context");
+		rc = -ENOMEM;
 		goto unregister;
 	}
 
@@ -220,6 +221,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 			"Mem Allocation failed for Isp private context");
 		kfree(g_isp_dev.ctx);
 		g_isp_dev.ctx = NULL;
+		rc = -ENOMEM;
 		goto unregister;
 	}
 
@@ -239,7 +241,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 			g_isp_dev.isp_device_type, iommu_hdl);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "ISP context init failed!");
-			goto free_mem;
+			goto ctx_deinit;
 		}
 	}
 
@@ -255,7 +257,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 
 	if (rc) {
 		CAM_ERR(CAM_ISP, "ISP node init failed!");
-		goto free_mem;
+		goto ctx_deinit;
 	}
 
 	node->sd_handler = cam_isp_subdev_close_internal;
@@ -268,6 +270,10 @@ static int cam_isp_dev_component_bind(struct device *dev,
 
 	return 0;
 
+ctx_deinit:
+	while (i--)
+		cam_isp_context_deinit(&g_isp_dev.ctx_isp[i]);
+	cam_isp_hw_mgr_deinit(compat_str);
 free_mem:
 	kfree(g_isp_dev.ctx);
 	g_isp_dev.ctx = NULL;
@@ -275,7 +281,7 @@ free_mem:
 	g_isp_dev.ctx_isp = NULL;
 
 unregister:
-	rc = cam_subdev_remove(&g_isp_dev.sd);
+	cam_subdev_remove(&g_isp_dev.sd);
 err:
 	return rc;
 }
