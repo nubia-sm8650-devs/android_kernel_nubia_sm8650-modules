@@ -2492,6 +2492,7 @@ int cam_smmu_reserve_buf_region(enum cam_smmu_region_id region,
 	*iova = (uint32_t)region_info->iova_start;
 	/* Assign size mapped */
 	*request_len = size;
+	buf_info->mapped_len = size;
 	*is_buf_allocated = true;
 	mutex_unlock(&cb_info->lock);
 
@@ -2599,12 +2600,13 @@ int cam_smmu_release_buf_region(enum cam_smmu_region_id region,
 
 	size = iommu_unmap(cb_info->domain,
 		region_info->iova_start,
-		region_info->iova_len);
-	if (size != region_info->iova_len) {
+		buf_info->mapped_len);
+	if (size != buf_info->mapped_len) {
 		CAM_ERR(CAM_SMMU, "Failed: Unmapped = %zu, requested = %zu",
 			size,
-			region_info->iova_len);
+			buf_info->mapped_len);
 	}
+	buf_info->mapped_len = 0;
 
 	cam_dma_buf_unmap_attachment(buf_info->attach,
 		buf_info->table, DMA_BIDIRECTIONAL);

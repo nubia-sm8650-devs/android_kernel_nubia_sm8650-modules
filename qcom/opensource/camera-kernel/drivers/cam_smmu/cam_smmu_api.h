@@ -139,11 +139,13 @@ struct cam_smmu_pf_info {
  * @param buf    : dma buffer
  * @param attach : attachment info between dma buf and device
  * @param table  : scattered list
+ * @param mapped_len : length mapped at the region start
  */
 struct region_buf_info {
 	struct dma_buf *buf;
 	struct dma_buf_attachment *attach;
 	struct sg_table *table;
+	size_t mapped_len;
 };
 
 /**
