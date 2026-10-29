@@ -17351,6 +17351,13 @@ static int cam_ife_mgr_populate_sys_cache_id(void)
 	for (i = CAM_LLCC_LARGE_1; i < CAM_LLCC_MAX; i++) {
 		if (g_ife_hw_mgr.sys_cache_info[i].scid < 0)
 			continue;
+		if (!cam_cpas_is_notif_staling_supported() &&
+			num_large_scid < num_sfe) {
+			CAM_INFO(CAM_ISP,
+				"Skip shared cache %d without llcc staling", i);
+			g_ife_hw_mgr.sys_cache_info[i].scid = -1;
+			continue;
+		}
 		cam_ife_hw_mgr_attach_sfe_sys_cache_id(shared,
 			g_ife_hw_mgr.sys_cache_info[i].type, &hw_id, num_sfe);
 		g_ife_hw_mgr.sys_cache_info[i].llcc_staling_support = false;
