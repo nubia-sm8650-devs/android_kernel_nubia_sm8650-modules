@@ -17554,6 +17554,7 @@ int cam_ife_hw_mgr_init(struct cam_hw_mgr_intf *hw_mgr_intf, int *iommu_hdl,
 	if (cam_smmu_get_handle("cam-secure",
 		&g_ife_hw_mgr.mgr_common.img_iommu_hdl_secure)) {
 		CAM_ERR(CAM_ISP, "Failed to get secure iommu handle");
+		rc = -EINVAL;
 		goto secure_fail;
 	}
 
