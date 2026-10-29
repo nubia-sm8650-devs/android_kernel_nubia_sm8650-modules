@@ -934,7 +934,7 @@ int cam_register_subdev(struct cam_subdev *csd)
 	if (rc) {
 		CAM_ERR(CAM_CRM, "Failed to register subdev node: %s, rc: %d",
 			sd->name, rc);
-		goto reg_fail;
+		goto unregister;
 	}
 
 	if (sd->flags & V4L2_SUBDEV_FL_HAS_DEVNODE) {
@@ -943,8 +943,13 @@ int cam_register_subdev(struct cam_subdev *csd)
 	}
 
 	g_dev.count++;
+	mutex_unlock(&g_dev.dev_lock);
+	return 0;
 
+unregister:
+	v4l2_device_unregister_subdev(sd);
 reg_fail:
+	list_del_init(&csd->list);
 	mutex_unlock(&g_dev.dev_lock);
 	return rc;
 }
@@ -959,6 +964,9 @@ int cam_unregister_subdev(struct cam_subdev *csd)
 
 	mutex_lock(&g_dev.dev_lock);
 	v4l2_device_unregister_subdev(&csd->sd);
+	/* a subdev that never registered has a zeroed list head */
+	if (csd->list.next)
+		list_del_init(&csd->list);
 	g_dev.count--;
 	mutex_unlock(&g_dev.dev_lock);
 
