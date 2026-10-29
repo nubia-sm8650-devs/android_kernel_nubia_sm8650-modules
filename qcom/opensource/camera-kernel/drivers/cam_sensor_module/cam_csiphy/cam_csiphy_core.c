@@ -46,6 +46,7 @@
 
 
 struct g_csiphy_data {
+	bool registered;
 	void __iomem *base_address;
 	uint8_t is_3phase;
 	uint32_t cpas_handle;
@@ -1944,7 +1945,7 @@ int cam_csiphy_util_update_aon_registration(uint32_t phy_idx, uint32_t aon_cam_i
 		return -EINVAL;
 	}
 
-	if (!g_phy_data[phy_idx].base_address) {
+	if (!g_phy_data[phy_idx].registered) {
 		CAM_ERR(CAM_CSIPHY, "Invalid PHY idx: %d from Sensor user", phy_idx);
 		return -EINVAL;
 	}
@@ -1965,7 +1966,7 @@ int cam_csiphy_util_update_aon_ops(
 		return -ENODEV;
 	}
 
-	if (!g_phy_data[phy_idx].base_address) {
+	if (!g_phy_data[phy_idx].registered) {
 		CAM_ERR(CAM_CSIPHY, "phy_idx: %d is not supported", phy_idx);
 		return -EINVAL;
 	}
@@ -2310,7 +2311,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		return -EINVAL;
 	}
 
-	if (!g_phy_data[soc_info->index].base_address) {
+	if (!g_phy_data[soc_info->index].registered) {
 		CAM_ERR(CAM_CSIPHY, "CSIPHY hw is not avaialble at index: %d",
 			soc_info->index);
 		return -EINVAL;
@@ -3123,6 +3124,7 @@ int cam_csiphy_register_baseaddress(struct csiphy_device *csiphy_dev)
 	}
 
 	phy_idx = csiphy_dev->soc_info.index;
+	g_phy_data[phy_idx].registered = true;
 	g_phy_data[phy_idx].base_address =
 		csiphy_dev->soc_info.reg_map[0].mem_base;
 	g_phy_data[phy_idx].cpas_handle =
