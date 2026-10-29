@@ -102,6 +102,7 @@ ccflags-y += ${ccflags-m}
 
 CAM_KVER := $(shell printf "%d%03d%03d" $(VERSION) $(PATCHLEVEL) $(SUBLEVEL) 2>/dev/null || echo 0)
 ccflags-y += $(shell test $(CAM_KVER) -ge 6002000 && echo -Wno-missing-prototypes -Wno-missing-declarations)
+ccflags-y += $(shell test $(CAM_KVER) -ge 6002000 && echo -fstrict-flex-arrays=1)
 
 camera-y := \
 	drivers/cam_req_mgr/cam_req_mgr_core.o \
