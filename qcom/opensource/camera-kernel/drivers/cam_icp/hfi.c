@@ -887,6 +887,39 @@ int cam_hfi_resume(int client_handle)
 	return rc;
 }
 
+static void hfi_dump_init_failure(struct hfi_info *hfi,
+	struct hfi_mem_info *hfi_mem)
+{
+	struct hfi_qtbl *qtbl = (struct hfi_qtbl *)hfi_mem->qtbl.kva;
+	struct hfi_q_hdr *q_hdr = &qtbl->q_hdr[Q_DBG];
+	struct sfr_buf *sfr = (struct sfr_buf *)hfi_mem->sfr_buf.kva;
+	uint32_t *dbg_q = (uint32_t *)hfi_mem->dbg_q.kva;
+	uint32_t q_words = ICP_DBG_Q_SIZE_IN_BYTES >> BYTE_WORD_SHIFT;
+	uint32_t read_idx = q_hdr->qhdr_read_idx;
+	uint32_t write_idx = q_hdr->qhdr_write_idx;
+
+	CAM_ERR(CAM_HFI, "[%s] SFR: %.*s", hfi->client_name,
+		(int)sizeof(sfr->msg), sfr->msg);
+	CAM_ERR(CAM_HFI, "[%s] dbg_q read_idx=%u write_idx=%u",
+		hfi->client_name, read_idx, write_idx);
+
+	while (read_idx < write_idx && write_idx <= q_words) {
+		struct hfi_msg_debug *pkt =
+			(struct hfi_msg_debug *)&dbg_q[read_idx];
+		uint32_t words = pkt->size >> BYTE_WORD_SHIFT;
+		uint32_t hdr = offsetof(struct hfi_msg_debug, msg_data);
+
+		if (!words || read_idx + words > write_idx || pkt->size < hdr)
+			break;
+
+		if (pkt->pkt_type == HFI_MSG_SYS_DEBUG)
+			CAM_ERR(CAM_HFI, "[%s] FW_DBG: %.*s", hfi->client_name,
+				(int)(pkt->size - hdr), (char *)pkt->msg_data);
+
+		read_idx += words;
+	}
+}
+
 int cam_hfi_init(int client_handle, struct hfi_mem_info *hfi_mem,
 	const struct hfi_ops *hfi_ops,
 	void *priv, uint8_t event_driven_mode)
@@ -1114,6 +1147,7 @@ int cam_hfi_init(int client_handle, struct hfi_mem_info *hfi_mem,
 		(uint32_t)UINT_MAX, ICP_INIT_RESP_SUCCESS, &status)) {
 		CAM_ERR(CAM_HFI, "[%s] hfi hdl:%u response poll timed out: status=0x%08x",
 			hfi->client_name, client_handle, status);
+		hfi_dump_init_failure(hfi, hfi_mem);
 		rc = -ETIMEDOUT;
 		goto regions_fail;
 	}
