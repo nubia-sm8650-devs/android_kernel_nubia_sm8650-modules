@@ -7,10 +7,50 @@
 #ifndef __SYNX_UTIL_H__
 #define __SYNX_UTIL_H__
 
+#include <linux/version.h>
+
 #include "synx_api.h"
 #include "synx_private.h"
 
 extern struct synx_device *synx_dev;
+
+static inline spinlock_t *synx_fence_lock(struct dma_fence *fence)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+	return dma_fence_spinlock(fence);
+#else
+	return fence->lock;
+#endif
+}
+
+static inline int synx_fence_signal(struct dma_fence *fence)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
+	dma_fence_signal(fence);
+	return 0;
+#else
+	return dma_fence_signal(fence);
+#endif
+}
+
+static inline int synx_fence_signal_locked(struct dma_fence *fence)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
+	dma_fence_signal_locked(fence);
+	return 0;
+#else
+	return dma_fence_signal_locked(fence);
+#endif
+}
+
+static inline void synx_timer_delete(struct timer_list *timer)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	timer_delete(timer);
+#else
+	del_timer(timer);
+#endif
+}
 u32 __fence_state(struct dma_fence *fence, bool locked);
 void synx_util_destroy_coredata(struct kref *kref);
 extern void synx_fence_callback(struct dma_fence *fence,

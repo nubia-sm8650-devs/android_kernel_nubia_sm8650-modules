@@ -50,7 +50,7 @@ int synx_util_init_coredata(struct synx_coredata *synx_obj,
 	mutex_init(&synx_obj->obj_lock);
 	INIT_LIST_HEAD(&synx_obj->reg_cbs_list);
 	if (params->name)
-		strlcpy(synx_obj->name, params->name, sizeof(synx_obj->name));
+		strscpy(synx_obj->name, params->name, sizeof(synx_obj->name));
 
 	if (params->flags & SYNX_CREATE_DMA_FENCE) {
 		fence = (struct dma_fence *)params->fence;
@@ -235,8 +235,12 @@ int synx_util_init_group_coredata(struct synx_coredata *synx_obj,
 	if (rc != SYNX_SUCCESS)
 		return rc;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+	array = dma_fence_array_create(num_objs, fences, dma_context, 1);
+#else
 	array = dma_fence_array_create(num_objs, fences,
 				dma_context, 1, false);
+#endif
 	if (IS_ERR_OR_NULL(array))
 		return -SYNX_INVALID;
 
@@ -300,7 +304,7 @@ int synx_util_cleanup_merged_fence(struct synx_coredata *synx_obj, int status)
 				dma_fence_set_error(array->fences[i],
 					-SYNX_STATE_SIGNALED_CANCEL);
 
-				rc = dma_fence_signal(array->fences[i]);
+				rc = synx_fence_signal(array->fences[i]);
 				if (rc)
 					dprintk(SYNX_ERR,
 						"signaling child fence %pK failed=%d\n",
@@ -335,7 +339,7 @@ void synx_util_object_destroy(struct synx_coredata *synx_obj)
 			dprintk(SYNX_VERB,
 				"Deleting timer synx_cb 0x%x, timeout 0x%llx\n",
 				synx_cb, synx_cb->timeout);
-			del_timer(&synx_cb->synx_timer);
+			synx_timer_delete(&synx_cb->synx_timer);
 		}
 		list_del_init(&synx_cb->node);
 		queue_work(synx_dev->wq_cb,
@@ -384,7 +388,7 @@ void synx_util_object_destroy(struct synx_coredata *synx_obj)
 	 * on other cores are still active to carry out usual callflow.
 	 */
 	if (!IS_ERR_OR_NULL(synx_obj->fence)) {
-		spin_lock_irqsave(synx_obj->fence->lock, flags);
+		spin_lock_irqsave(synx_fence_lock(synx_obj->fence), flags);
 		if (synx_util_is_merged_object(synx_obj) &&
 			synx_util_get_object_status_locked(synx_obj) == SYNX_STATE_ACTIVE)
 			rc = synx_util_cleanup_merged_fence(synx_obj, -SYNX_STATE_SIGNALED_CANCEL);
@@ -395,10 +399,10 @@ void synx_util_object_destroy(struct synx_coredata *synx_obj)
 				dma_fence_set_error(synx_obj->fence,
 					-SYNX_STATE_SIGNALED_CANCEL);
 
-				rc = dma_fence_signal_locked(synx_obj->fence);
+				rc = synx_fence_signal_locked(synx_obj->fence);
 			}
 		}
-		spin_unlock_irqrestore(synx_obj->fence->lock, flags);
+		spin_unlock_irqrestore(synx_fence_lock(synx_obj->fence), flags);
 		if (rc)
 			dprintk(SYNX_ERR,
 				"signaling fence %pK failed=%d\n",
@@ -532,7 +536,11 @@ int synx_util_activate(struct synx_coredata *synx_obj)
 		return -SYNX_INVALID;
 
 	/* move synx to ACTIVE state and register cb for merged object */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	dma_fence_enable_signaling(synx_obj->fence);
+#else
 	dma_fence_enable_sw_signaling(synx_obj->fence);
+#endif
 	return 0;
 }
 
@@ -978,7 +986,7 @@ static void synx_util_cleanup_fence(
 				synx_obj->fence, g_status);
 			synx_native_signal_fence(synx_obj, g_status);
 		} else {
-			spin_lock_irqsave(synx_obj->fence->lock, flags);
+			spin_lock_irqsave(synx_fence_lock(synx_obj->fence), flags);
 			if (synx_util_get_object_status_locked(synx_obj) ==
 				SYNX_STATE_ACTIVE) {
 				signal_cb->synx_obj = NULL;
@@ -992,7 +1000,7 @@ static void synx_util_cleanup_fence(
 				synx_util_put_object(synx_obj);
 				synx_global_get_ref(synx_obj->global_idx);
 			}
-			spin_unlock_irqrestore(synx_obj->fence->lock, flags);
+			spin_unlock_irqrestore(synx_fence_lock(synx_obj->fence), flags);
 		}
 	} else if (synx_obj->map_count == 0 && signal_cb &&
 		(f_status == SYNX_STATE_ACTIVE)) {
@@ -1216,7 +1224,7 @@ void synx_util_callback_dispatch(struct synx_coredata *synx_obj, u32 status)
 			dprintk(SYNX_VERB,
 				"Deleting timer synx_cb 0x%x, timeout 0x%llx\n",
 				synx_cb, synx_cb->timeout);
-			del_timer(&synx_cb->synx_timer);
+			synx_timer_delete(&synx_cb->synx_timer);
 		}
 		list_del_init(&synx_cb->node);
 		queue_work(synx_dev->wq_cb,
