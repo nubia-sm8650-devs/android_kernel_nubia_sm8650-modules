@@ -14,6 +14,9 @@
 
 extern struct synx_device *synx_dev;
 
+void synx_external_callback(s32 sync_obj, int status, void *data);
+void synx_fence_release(struct dma_fence *fence);
+
 static inline spinlock_t *synx_fence_lock(struct dma_fence *fence)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)

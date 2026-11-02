@@ -255,6 +255,15 @@ void synx_global_put_ref(u32 idx);
 int synx_global_get_parents(u32 idx, u32 *parents);
 
 /**
+ * synx_global_get_parents_num - Get the number of composite parents
+ *
+ * @param idx : Global entry index whose parents are counted
+ *
+ * @return Number of composite parents.
+ */
+u32 synx_global_get_parents_num(u32 idx);
+
+/**
  * synx_global_merge - Merge handles to form global handle
  *
  * Is essential for merge functionality.

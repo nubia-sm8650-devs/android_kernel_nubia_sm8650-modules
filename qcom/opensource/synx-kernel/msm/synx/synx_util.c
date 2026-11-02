@@ -12,7 +12,6 @@
 #include "synx_util.h"
 #include "synx_private.h"
 
-extern void synx_external_callback(s32 sync_obj, int status, void *data);
 
 int synx_util_init_coredata(struct synx_coredata *synx_obj,
 	struct synx_create_params *params,
@@ -284,7 +283,7 @@ void synx_util_put_object(struct synx_coredata *synx_obj)
 	kref_put(&synx_obj->refcount, synx_util_destroy_coredata);
 }
 
-int synx_util_cleanup_merged_fence(struct synx_coredata *synx_obj, int status)
+static int synx_util_cleanup_merged_fence(struct synx_coredata *synx_obj, int status)
 {
 	struct dma_fence_array *array = NULL;
 	u32 i;

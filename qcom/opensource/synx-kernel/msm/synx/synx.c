@@ -51,12 +51,12 @@ void synx_external_callback(s32 sync_obj, int status, void *data)
 }
 EXPORT_SYMBOL(synx_external_callback);
 
-bool synx_fence_enable_signaling(struct dma_fence *fence)
+static bool synx_fence_enable_signaling(struct dma_fence *fence)
 {
 	return true;
 }
 
-const char *synx_fence_driver_name(struct dma_fence *fence)
+static const char *synx_fence_driver_name(struct dma_fence *fence)
 {
 	return "Global Synx driver";
 }
@@ -322,7 +322,7 @@ fail:
 }
 EXPORT_SYMBOL(synx_create);
 
-int synx_native_signal_core(struct synx_coredata *synx_obj,
+static int synx_native_signal_core(struct synx_coredata *synx_obj,
 	u32 status,
 	bool cb_signal,
 	u64 ext_sync_id)
@@ -502,7 +502,7 @@ int synx_native_signal_fence(struct synx_coredata *synx_obj,
 	return rc;
 }
 
-int synx_native_signal_merged_fence(struct synx_coredata *synx_obj, u32 status)
+static int synx_native_signal_merged_fence(struct synx_coredata *synx_obj, u32 status)
 {
 	int rc = SYNX_SUCCESS;
 	unsigned long flags;
@@ -540,7 +540,7 @@ fail:
 	return rc;
 }
 
-u32 synx_get_child_status(struct synx_coredata *synx_obj)
+static u32 synx_get_child_status(struct synx_coredata *synx_obj)
 {
 	u32 h_child = 0, i = 0;
 	u32 status = SYNX_DMA_FENCE_STATE_MAX - 1, child_status = SYNX_STATE_ACTIVE;
@@ -589,7 +589,7 @@ bail:
 	return status;
 }
 
-u32 synx_custom_get_status(struct synx_coredata *synx_obj, u32 status)
+static u32 synx_custom_get_status(struct synx_coredata *synx_obj, u32 status)
 {
 	u32 custom_status = status;
 	u32 parent_global_status =
@@ -884,7 +884,7 @@ static int synx_match_payload(struct synx_kernel_payload *cb_payload,
 }
 
 /* Timer Callback function. This will be called when timer expires */
-void synx_timer_cb(struct timer_list *data)
+static void synx_timer_cb(struct timer_list *data)
 {
 	struct synx_client *client;
 	struct synx_handle_coredata *synx_data;
@@ -2695,7 +2695,7 @@ int synx_deregister_ops(
 }
 EXPORT_SYMBOL(synx_deregister_ops);
 
-void synx_ipc_handler(struct work_struct *cb_dispatch)
+static void synx_ipc_handler(struct work_struct *cb_dispatch)
 {
 	struct synx_signal_cb *signal_cb =
 		container_of(cb_dispatch, struct synx_signal_cb, cb_dispatch);
