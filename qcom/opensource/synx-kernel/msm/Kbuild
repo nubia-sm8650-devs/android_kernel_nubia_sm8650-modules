@@ -33,6 +33,8 @@ ccflags-y += -DCONFIG_SYNX_PINEAPPLE=1
 endif
 
 obj-m += synx-driver.o
+ifneq ($(CONFIG_QCOM_IPCLITE), y)
 obj-m += synx/ipclite.o
 obj-m += synx/test/ipclite_test.o
+endif
 synx-driver-objs := synx/synx.o synx/synx_global.o synx/synx_util.o synx/synx_debugfs.o

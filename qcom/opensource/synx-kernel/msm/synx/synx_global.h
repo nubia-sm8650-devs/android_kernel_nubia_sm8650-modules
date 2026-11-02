@@ -7,7 +7,11 @@
 #define __SYNX_SHARED_MEM_H__
 
 #include "synx_err.h"
+#if IS_ENABLED(CONFIG_QCOM_IPCLITE)
+#include <linux/soc/qcom/ipclite.h>
+#else
 #include "ipclite_client.h"
+#endif
 
 #include <synx_header.h>
 /**
