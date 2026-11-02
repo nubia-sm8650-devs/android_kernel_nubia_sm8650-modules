@@ -260,7 +260,7 @@ void synx_debugfs_util_print_csl_fence(char **cur,
 		}
 		if (curr->data[0] >= lower_handle_id && curr->data[0] <= upper_handle_id) {
 			if (synx_columns & FENCE_COLUMN)
-				SYNX_CONSOLE_LOG(*cur, *end, "%p", curr->key);
+				SYNX_CONSOLE_LOG(*cur, *end, "0x%llx", curr->key);
 			if (synx_columns & STATUS_COLUMN) {
 				map_entry = synx_util_get_map_entry(curr->data[0]);
 				if (!IS_ERR_OR_NULL(map_entry) &&
@@ -379,7 +379,7 @@ void synx_debugfs_util_print_client_table(char **cur,
 			}
 			if (curr2->key >= lower_handle_id && curr2->key <= upper_handle_id) {
 				if (synx_columns & CLIENT_ID_COLUMN)
-					SYNX_CONSOLE_LOG(*cur, *end, "\t%u", curr->id);
+					SYNX_CONSOLE_LOG(*cur, *end, "\t%llu", curr->id);
 				if (synx_columns & REF_CNT_COLUMN)
 					SYNX_CONSOLE_LOG(*cur, *end, "\t\t%d",
 					kref_read(&curr->refcount));
